@@ -1,0 +1,17 @@
+# Korker
+
+Korker to studencki, niekomercyjny projekt aplikacji do wyszukiwania korepetytorów. Aplikacja
+łączy uczniów i korepetytorów: wyszukiwarka ofert z filtrami, profile, oceny, czat oraz kalendarz
+lekcji.
+
+## Najważniejsze strony
+
+- `/` — panel główny z wyszukiwarką i powiadomieniami
+- `/?panel=search` — wyszukiwarka korepetytorów
+- `/?panel=ranks` — ranking korepetytorów
+- `/jak-to-dziala` — opis ścieżki ucznia i korepetytora
+- `/o-projekcie` — informacje o projekcie
+
+## Zasady
+
+Projekt jest niekomercyjny, bez prowizji i reklam. Dane ofert pochodzą od użytkowników.

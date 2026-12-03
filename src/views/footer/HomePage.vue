@@ -1,119 +1,64 @@
-<template>
-  <div class="home-shell">
-    <div class="dashboard-top">
-      <div>
-        <p class="dashboard-welcome">Witamy w Kirker</p>
-        <h2 class="dashboard-title">Znajdź korepetytora w kilka sekund</h2>
-      </div>
-    </div>
-
-    <div class="dashboard-panels">
-      <div class="dashboard-panel lessons-panel">
-        <div class="panel-header">
-          <div class="panel-text-block">
-            <span class="panel-label">Najbliższe lekcje</span>
-            <span class="panel-value">Sprawdź nadchodzące spotkania</span>
-          </div>
-        </div>
-
-        <div class="panel-content-window">
-          <div v-if="upcomingLoading" class="notifications-empty">Ładowanie...</div>
-          <div v-else-if="upcomingLessons.length === 0" class="notifications-empty">
-            Brak nadchodzących lekcji 🗓️
-          </div>
-          <div v-else class="home-lessons-list">
-            <div class="home-lesson-featured">
-              <div class="hl-top">
-                <strong class="hl-name-featured">{{ getOtherName(upcomingLessons[0]) }}</strong>
-                <span v-if="getOtherSubject(upcomingLessons[0])" class="hl-subject-featured">{{
-                  getOtherSubject(upcomingLessons[0])
-                }}</span>
-              </div>
-              <div class="hl-slots">
-                <span
-                  v-for="slot in slotLabelsFromMasks(upcomingLessons[0].requested_slots)"
-                  :key="slot.day + slot.time"
-                  class="hl-chip-featured"
-                >
-                  {{ slot.day }}, {{ slot.time }}
-                </span>
-              </div>
-              <span class="hl-date-featured">{{
-                new Date(upcomingLessons[0].created_at).toLocaleDateString('pl-PL', {
-                  day: 'numeric',
-                  month: 'long',
-                  year: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })
-              }}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="dashboard-panel panel-secondary notifications-panel">
-        <div class="panel-header">
-          <div class="panel-text-block">
-            <span class="panel-label">Powiadomienia</span>
-            <span class="panel-value">
-              {{ unreadCount > 0 ? `${unreadCount} nowe` : 'Brak nowych' }}
-            </span>
-          </div>
-          <span v-if="unreadCount > 0" class="notif-badge">{{ unreadCount }}</span>
-        </div>
-
-        <div class="panel-content-window">
-          <div v-if="notificationsToShow.length === 0" class="notifications-empty">
-            Brak nowych powiadomień 🎉
-          </div>
-
-          <ul v-else class="notifications-list">
-            <li
-              v-for="notif in notificationsToShow"
-              :key="notif.id"
-              class="unread"
-              @click.stop="handleNotificationClick(notif.id, notif.senderId)"
-            >
-              <div class="notif-status-dot"></div>
-              <div class="notif-info">
-                <p class="notif-text">{{ notif.sender }}: {{ notif.message }}</p>
-                <span class="notif-time">{{ notif.time }}</span>
-              </div>
-            </li>
-          </ul>
-        </div>
-      </div>
-    </div>
-  </div>
-</template>
-
 <script setup>
 import { computed, ref, inject, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { supabase } from '@/lib/supabase.js'
 import { useAuth } from '@/composables/useAuth.js'
 import { useMessaging, getDisplayName } from '@/composables/useMessaging.js'
+import AppIcon from '@/components/AppIcon.vue'
 
 const router = useRouter()
+const route = useRoute()
 
-const { isAuthenticated, profileData, user } = useAuth()
+const { profileData, user } = useAuth()
 const { conversations, notifications, markNotificationRead } = useMessaging()
 
 const { openChatWithUser } = inject('globalChat', {
   openChatWithUser: () => {},
 })
 
+const SEEN_STORAGE_KEY = 'korker-seen-lesson-notifs'
+
+function loadSeenIds() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SEEN_STORAGE_KEY) || '[]')
+    return new Set(Array.isArray(raw) ? raw : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function persistSeenIds() {
+  try {
+    localStorage.setItem(SEEN_STORAGE_KEY, JSON.stringify([...seenLessonNotifIds.value]))
+  } catch {
+    /* storage may be unavailable (private mode) — badges simply repeat */
+  }
+}
+
+const isTutorAccount = computed(() => {
+  const accountType = [profileData.value?.account_type, profileData.value?.accountType].find(
+    Boolean,
+  )
+  return `${accountType || ''}`.toLowerCase().includes('tutor')
+})
+
+const upcomingLessons = ref([])
+const upcomingLoading = ref(false)
+const upcomingError = ref('')
+const otherUsers = ref({})
+const lessonNotifs = ref([])
+const seenLessonNotifIds = ref(loadSeenIds())
+
 const notificationsToShow = computed(() => {
   const pendingFromChat = (notifications.value || []).filter((notif) => !notif.isRead)
   const pendingFromConversations = (conversations.value || [])
-    .filter((c) => c.unread > 0)
-    .map((c) => ({
-      id: c.userId,
-      senderId: c.userId,
-      sender: c.name || 'Użytkownik',
-      message: c.lastMessage || 'Nowa wiadomość...',
-      time: c.lastTimeLabel || 'Teraz',
+    .filter((conversation) => conversation.unread > 0)
+    .map((conversation) => ({
+      id: conversation.userId,
+      senderId: conversation.userId,
+      sender: conversation.name || 'Użytkownik',
+      message: conversation.lastMessage || 'Nowa wiadomość…',
+      time: conversation.lastTimeLabel || 'Teraz',
       isRead: false,
     }))
 
@@ -121,13 +66,11 @@ const notificationsToShow = computed(() => {
 
   const upsert = (entry) => {
     if (!entry?.senderId) return
-
     const existing = merged.get(entry.senderId)
     if (!existing) {
       merged.set(entry.senderId, { ...entry })
       return
     }
-
     merged.set(entry.senderId, {
       ...existing,
       ...entry,
@@ -140,54 +83,24 @@ const notificationsToShow = computed(() => {
   }
 
   pendingFromConversations.forEach(upsert)
-  pendingFromChat.forEach((notif) => {
-    upsert({
-      id: notif.id,
-      senderId: notif.senderId,
-      sender: notif.sender,
-      message: notif.message,
-      time: notif.time,
-      isRead: notif.isRead,
-    })
-  })
-  lessonNotifs.value.forEach((notif) => {
-    upsert({
-      id: notif.id,
-      senderId: notif.senderId,
-      sender: notif.sender,
-      message: notif.message,
-      time: notif.time,
-      isRead: notif.isRead,
-    })
-  })
+  pendingFromChat.forEach(upsert)
+  lessonNotifs.value.forEach(upsert)
 
-  return Array.from(merged.values())
+  return [...merged.values()]
 })
 
 const unreadCount = computed(() => notificationsToShow.value.length)
-
-const isTutorAccount = computed(() => {
-  const p = profileData.value
-  const t = [p?.account_type, p?.accountType].find(Boolean)
-  return `${t || ''}`.toLowerCase().includes('tutor')
-})
-
-const upcomingLessons = ref([])
-const upcomingLoading = ref(false)
-const otherUsers = ref({})
-const lessonNotifs = ref([])
-const seenLessonNotifIds = ref(new Set())
 
 function slotLabelsFromMasks(masks) {
   const dayKeys = ['Poniedziałek', 'Wtorek', 'Środa', 'Czwartek', 'Piątek', 'Sobota', 'Niedziela']
   const labels = []
   if (!Array.isArray(masks)) return labels
-  for (let di = 0; di < masks.length; di++) {
-    const mask = masks[di]
+  for (let dayIndex = 0; dayIndex < masks.length; dayIndex++) {
+    const mask = masks[dayIndex]
     if (typeof mask === 'number' && mask > 0) {
-      for (let h = 0; h < 24; h++) {
-        if (mask & (1 << h)) {
-          labels.push({ day: dayKeys[di], time: `${String(h).padStart(2, '0')}:00` })
+      for (let hour = 0; hour < 24; hour++) {
+        if (mask & (1 << hour)) {
+          labels.push({ day: dayKeys[dayIndex], time: `${String(hour).padStart(2, '0')}:00` })
         }
       }
     }
@@ -195,9 +108,23 @@ function slotLabelsFromMasks(masks) {
   return labels
 }
 
+function formatLessonDate(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleDateString('pl-PL', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
 async function fetchUpcomingLessons() {
-  if (!user.value) return
+  if (!user.value?.id) return
   upcomingLoading.value = true
+  upcomingError.value = ''
 
   const column = isTutorAccount.value ? 'tutor_id' : 'student_id'
   const { data, error } = await supabase
@@ -209,36 +136,39 @@ async function fetchUpcomingLessons() {
 
   if (error) {
     console.error('Failed to fetch upcoming lessons:', error)
+    upcomingError.value = 'Nie udało się wczytać lekcji.'
     upcomingLessons.value = []
     upcomingLoading.value = false
     return
   }
 
-  upcomingLessons.value = (data || []).filter((r) => r.student_id !== r.tutor_id)
-
-  const otherIds = new Set()
-  for (const r of upcomingLessons.value) {
-    otherIds.add(isTutorAccount.value ? r.student_id : r.tutor_id)
-  }
-
-  if (otherIds.size > 0) {
-    const { data: profiles } = await supabase
-      .from('users')
-      .select('id, auth_id, nickname, name, surname, profile_picture, tutor_post')
-      .in('auth_id', [...otherIds])
-
-    const map = { ...otherUsers.value }
-    for (const p of profiles || []) {
-      map[p.auth_id] = p
-    }
-    otherUsers.value = map
-  }
-
+  upcomingLessons.value = (data || []).filter((row) => row.student_id !== row.tutor_id)
+  await hydrateOtherUsers(upcomingLessons.value.map((row) => row))
   upcomingLoading.value = false
 }
 
+async function hydrateOtherUsers(rows) {
+  const otherIds = new Set()
+  for (const row of rows) {
+    otherIds.add(isTutorAccount.value ? row.student_id : row.tutor_id)
+  }
+  if (!otherIds.size) return
+
+  const { data: profiles, error } = await supabase
+    .from('users')
+    .select('id, auth_id, nickname, name, surname, profile_picture, tutor_post')
+    .in('auth_id', [...otherIds])
+  if (error) return
+
+  const map = { ...otherUsers.value }
+  for (const profile of profiles || []) {
+    map[profile.auth_id] = profile
+  }
+  otherUsers.value = map
+}
+
 async function fetchLessonNotifications() {
-  if (!user.value) return
+  if (!user.value?.id) return
   const column = isTutorAccount.value ? 'tutor_id' : 'student_id'
   const { data, error } = await supabase
     .from('lesson_requests')
@@ -252,128 +182,228 @@ async function fetchLessonNotifications() {
     return
   }
 
-  const filtered = data.filter((r) => {
-    const isSelf = r.student_id === r.tutor_id
-    if (isSelf)
-      console.warn(
-        'filtered self-request (student_id === tutor_id):',
-        r.id,
-        r.student_id,
-        r.tutor_id,
-      )
-    return !isSelf
-  })
+  const filtered = data.filter((row) => row.student_id !== row.tutor_id)
+  await hydrateOtherUsers(filtered)
 
-  console.log(
-    'fetchLessonNotifications raw:',
-    data.length,
-    'filtered:',
-    filtered.length,
-    'user:',
-    user.value?.id,
-  )
+  lessonNotifs.value = filtered.map((row) => {
+    const otherId = isTutorAccount.value ? row.student_id : row.tutor_id
+    const profile = otherUsers.value[otherId]
+    const name = getDisplayName(profile)
+    const slots = slotLabelsFromMasks(row.requested_slots)
+    const slotStr = slots
+      .slice(0, 2)
+      .map((slot) => `${slot.day} ${slot.time}`)
+      .join(', ')
+    const extra = slots.length > 2 ? '…' : ''
 
-  const otherIds = new Set()
-  for (const r of filtered) {
-    otherIds.add(isTutorAccount.value ? r.student_id : r.tutor_id)
-  }
-  if (otherIds.size > 0) {
-    const { data: profiles } = await supabase
-      .from('users')
-      .select('id, auth_id, nickname, name, surname, profile_picture, tutor_post')
-      .in('auth_id', [...otherIds])
-    for (const p of profiles || []) {
-      otherUsers.value[p.auth_id] = p
+    let message = ''
+    if (isTutorAccount.value) {
+      message = `Nowa prośba o lekcję od ${name}${slotStr ? ` (${slotStr}${extra})` : ''}`
+    } else if (row.status === 'approved') {
+      message = `${name} zaakceptował Twoją prośbę o lekcję${slotStr ? ` (${slotStr}${extra})` : ''}`
+    } else if (row.status === 'rejected') {
+      message = `${name} odrzucił Twoją prośbę o lekcję`
     }
-  }
 
-  lessonNotifs.value = filtered
-    .filter((r) => {
-      const otherId = isTutorAccount.value ? r.student_id : r.tutor_id
-      const keep = otherId !== user.value?.id
-      if (!keep) console.warn('filtered self-request:', r.id, otherId, user.value?.id)
-      return keep
-    })
-    .map((r) => {
-      const otherId = isTutorAccount.value ? r.student_id : r.tutor_id
-      const p = otherUsers.value[otherId]
-      const name = getDisplayName(p)
-      const slotStr = slotLabelsFromMasks(r.requested_slots)
-        .slice(0, 2)
-        .map((s) => `${s.day} ${s.time}`)
-        .join(', ')
-      const extra = slotLabelsFromMasks(r.requested_slots).length > 2 ? '...' : ''
-
-      let message = ''
-      if (isTutorAccount.value) {
-        message = `Nowa prośba o lekcję od ${name}${slotStr ? ` (${slotStr}${extra})` : ''}`
-      } else if (r.status === 'approved') {
-        message = `${name} zaakceptował Twoją prośbę o lekcję${slotStr ? ` (${slotStr}${extra})` : ''}`
-      } else if (r.status === 'rejected') {
-        message = `${name} odrzucił Twoją prośbę o lekcję`
-      }
-
-      return {
-        id: `lesson-${r.id}`,
-        senderId: otherId,
-        sender: name,
-        message,
-        time: r.created_at ? new Date(r.created_at).toLocaleDateString('pl-PL') : '',
-        isRead: seenLessonNotifIds.value.has(r.id),
-      }
-    })
+    return {
+      id: `lesson-${row.id}`,
+      senderId: otherId,
+      sender: name,
+      message,
+      time: row.created_at ? new Date(row.created_at).toLocaleDateString('pl-PL') : '',
+      isRead: seenLessonNotifIds.value.has(String(row.id)),
+    }
+  })
 }
 
 function getOtherName(entry) {
   const authId = isTutorAccount.value ? entry.student_id : entry.tutor_id
-  const p = otherUsers.value[authId]
-  if (!p) return 'Ładowanie...'
-  return p.nickname || [p.name, p.surname].filter(Boolean).join(' ') || 'Nieznany'
+  const profile = otherUsers.value[authId]
+  if (!profile) return 'Nieznany użytkownik'
+  return profile.nickname || [profile.name, profile.surname].filter(Boolean).join(' ') || 'Nieznany'
 }
 
 function getOtherSubject(entry) {
   const authId = isTutorAccount.value ? entry.student_id : entry.tutor_id
-  const p = otherUsers.value[authId]
-  const tp = p?.tutor_post
-  if (!tp) return ''
-  const offer = Array.isArray(tp) ? tp[0] || {} : tp
+  const tutorPost = otherUsers.value[authId]?.tutor_post
+  if (!tutorPost) return ''
+  const offer = Array.isArray(tutorPost) ? tutorPost[0] || {} : tutorPost
   return offer?.subject || ''
 }
 
-watch(
-  () => user.value,
-  (u) => {
-    if (u) {
-      fetchUpcomingLessons()
-      fetchLessonNotifications()
-    }
-  },
-  { immediate: true },
-)
+function getOtherAvatarLetter(entry) {
+  return getOtherName(entry).charAt(0).toUpperCase() || '?'
+}
 
-watch(
-  () => profileData.value,
-  () => {
-    if (user.value) {
-      fetchUpcomingLessons()
-      fetchLessonNotifications()
-    }
-  },
-)
+function markLessonSeen(rawId) {
+  seenLessonNotifIds.value.add(String(rawId))
+  persistSeenIds()
+  lessonNotifs.value = lessonNotifs.value.map((notif) =>
+    notif.id === `lesson-${rawId}` ? { ...notif, isRead: true } : notif,
+  )
+}
 
-const handleNotificationClick = (notificationId, senderId) => {
+function handleNotificationClick(notificationId, senderId) {
   if (notificationId && notificationId.startsWith('lesson-')) {
-    seenLessonNotifIds.value.add(notificationId.replace('lesson-', ''))
-    lessonNotifs.value = lessonNotifs.value.map((n) =>
-      n.id === notificationId ? { ...n, isRead: true } : n,
-    )
-    router.push({ query: { panel: 'calendar' } })
+    markLessonSeen(notificationId.replace('lesson-', ''))
+    router.push({ query: { ...route.query, panel: 'calendar' } })
     return
   }
   openChatWithUser(senderId)
-  markNotificationRead(notificationId)
+  if (notificationId) markNotificationRead(notificationId)
 }
+
+function handleNotificationKeydown(event, notificationId, senderId) {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    handleNotificationClick(notificationId, senderId)
+  }
+}
+
+function goToCalendar() {
+  router.push({ query: { ...route.query, panel: 'calendar' } })
+}
+
+function retryUpcoming() {
+  fetchUpcomingLessons()
+  fetchLessonNotifications()
+}
+
+watch(
+  [() => user.value?.id, isTutorAccount],
+  ([userId]) => {
+    if (!userId) {
+      upcomingLessons.value = []
+      lessonNotifs.value = []
+      return
+    }
+    fetchUpcomingLessons()
+    fetchLessonNotifications()
+  },
+  { immediate: true },
+)
 </script>
+
+<template>
+  <div class="home-shell">
+    <div class="dashboard-top">
+      <div>
+        <p class="dashboard-welcome">Witamy w KORKER</p>
+        <h1 class="dashboard-title">Znajdź korepetytora w kilka sekund</h1>
+      </div>
+      <AppIcon name="school" :size="48" class="dashboard-hero-icon" />
+    </div>
+
+    <div class="dashboard-panels">
+      <section class="dashboard-panel lessons-panel" aria-labelledby="lessons-heading">
+        <div class="panel-header">
+          <div class="panel-text-block">
+            <h2 id="lessons-heading" class="panel-label">Najbliższe lekcje</h2>
+            <span class="panel-value">Sprawdź nadchodzące spotkania</span>
+          </div>
+          <button
+            v-if="upcomingLessons.length"
+            class="panel-link"
+            type="button"
+            @click="goToCalendar"
+          >
+            Wszystkie
+            <AppIcon name="arrow_forward" :size="18" />
+          </button>
+        </div>
+
+        <div class="panel-content-window">
+          <div
+            v-if="upcomingLoading"
+            class="skeleton-stack"
+            role="status"
+            aria-label="Ładowanie lekcji"
+          >
+            <div class="skeleton-line wide"></div>
+            <div class="skeleton-line"></div>
+            <div class="skeleton-line short"></div>
+          </div>
+          <div v-else-if="upcomingError" class="notifications-empty">
+            <AppIcon name="refresh" :size="32" />
+            <p>{{ upcomingError }}</p>
+            <button class="btn btn-secondary btn-sm" type="button" @click="retryUpcoming">
+              Spróbuj ponownie
+            </button>
+          </div>
+          <div v-else-if="upcomingLessons.length === 0" class="empty-state">
+            <AppIcon name="calendar_month" :size="40" />
+            <p>Brak nadchodzących lekcji</p>
+          </div>
+          <ul v-else class="home-lessons-list">
+            <li v-for="lesson in upcomingLessons" :key="lesson.id" class="home-lesson">
+              <div class="hl-avatar" aria-hidden="true">{{ getOtherAvatarLetter(lesson) }}</div>
+              <div class="hl-body">
+                <div class="hl-top">
+                  <strong class="hl-name">{{ getOtherName(lesson) }}</strong>
+                  <span v-if="getOtherSubject(lesson)" class="hl-subject">{{
+                    getOtherSubject(lesson)
+                  }}</span>
+                </div>
+                <div class="hl-slots">
+                  <span
+                    v-for="slot in slotLabelsFromMasks(lesson.requested_slots)"
+                    :key="slot.day + slot.time"
+                    class="hl-chip"
+                  >
+                    {{ slot.day }}, {{ slot.time }}
+                  </span>
+                </div>
+                <span v-if="formatLessonDate(lesson.created_at)" class="hl-date">{{
+                  formatLessonDate(lesson.created_at)
+                }}</span>
+              </div>
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <section
+        class="dashboard-panel panel-secondary notifications-panel"
+        aria-labelledby="notif-heading"
+      >
+        <div class="panel-header">
+          <div class="panel-text-block">
+            <h2 id="notif-heading" class="panel-label">Powiadomienia</h2>
+            <span class="panel-value">
+              {{ unreadCount > 0 ? `${unreadCount} nowe` : 'Brak nowych' }}
+            </span>
+          </div>
+          <span v-if="unreadCount > 0" class="notif-badge">{{ unreadCount }}</span>
+        </div>
+
+        <div class="panel-content-window">
+          <div v-if="notificationsToShow.length === 0" class="empty-state">
+            <AppIcon name="mark_email_read" :size="40" />
+            <p>Brak nowych powiadomień</p>
+          </div>
+
+          <ul v-else class="notifications-list">
+            <li
+              v-for="notif in notificationsToShow"
+              :key="notif.id"
+              class="unread"
+              role="button"
+              tabindex="0"
+              @click.stop="handleNotificationClick(notif.id, notif.senderId)"
+              @keydown="handleNotificationKeydown($event, notif.id, notif.senderId)"
+            >
+              <div class="notif-status-dot" aria-hidden="true"></div>
+              <div class="notif-info">
+                <p class="notif-text">{{ notif.sender }}: {{ notif.message }}</p>
+                <span class="notif-time">{{ notif.time }}</span>
+              </div>
+            </li>
+          </ul>
+        </div>
+      </section>
+    </div>
+  </div>
+</template>
 
 <style scoped>
 .home-shell {
@@ -389,37 +419,32 @@ const handleNotificationClick = (notificationId, senderId) => {
   justify-content: space-between;
   gap: 24px;
   align-items: center;
-  min-height: 220px;
-  padding: 40px 36px;
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.96) 0%, rgba(227, 235, 255, 0.95) 100%);
-  border-radius: 36px;
+  min-height: 200px;
+  padding: 36px;
+  background: var(--surface-strong);
+  border-radius: var(--radius);
   border: 1px solid var(--border);
-  box-shadow: 0 30px 80px rgba(15, 23, 42, 0.1);
-  backdrop-filter: blur(18px);
+  box-shadow: var(--shadow-soft);
 }
 
-:root[data-contrast='high'] .dashboard-top {
-  border-color: #000000;
-}
-
-:root[data-theme='dark'][data-contrast='high'] .dashboard-top {
-  border-color: #ffffff;
+.dashboard-hero-icon {
+  color: var(--accent-strong);
+  opacity: 0.8;
 }
 
 .dashboard-welcome {
   margin: 0 0 10px;
   color: var(--accent-strong);
-  font-size: 0.95rem;
-  font-weight: 900;
+  font-size: 0.9rem;
+  font-weight: 800;
   text-transform: uppercase;
-  letter-spacing: 0.28em;
-  text-shadow: 0 1px 2px rgba(79, 117, 199, 0.12);
+  letter-spacing: 0.24em;
 }
 
 .dashboard-title {
   margin: 0;
-  font-size: clamp(2.4rem, 3vw, 3.5rem);
-  line-height: 1.02;
+  font-size: clamp(2rem, 3vw, 3.2rem);
+  line-height: 1.05;
   color: var(--text-strong);
   letter-spacing: -0.02em;
 }
@@ -430,115 +455,20 @@ const handleNotificationClick = (notificationId, senderId) => {
   gap: 20px;
 }
 
-@media (max-width: 900px) {
-  .home-shell {
-    gap: 16px;
-    padding-bottom: 0;
-  }
-
-  .dashboard-top {
-    min-height: 170px;
-    padding: 24px 18px;
-    border-radius: 24px;
-  }
-
-  .dashboard-title {
-    font-size: clamp(1.5rem, 5vw, 2.1rem);
-  }
-
-  .dashboard-panels {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-
-  .dashboard-panel {
-    min-height: auto;
-    padding: 16px 16px 12px;
-    border-radius: 20px;
-  }
-
-  .panel-content-window {
-    border-radius: 16px;
-  }
-
-  .notifications-list li {
-    padding: 14px 16px;
-  }
-
-  .upcoming-item {
-    padding: 12px 16px;
-  }
-}
-
 .dashboard-panel {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 10px;
+  gap: 12px;
   border: 1px solid var(--border);
-  border-radius: 24px;
-  background: var(--surface);
+  border-radius: var(--radius);
+  background: var(--surface-strong);
   padding: 22px 24px;
   color: var(--text);
   text-align: left;
-  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.08);
+  box-shadow: var(--shadow-soft);
   min-height: 260px;
   height: 100%;
-  transition:
-    transform 0.18s ease,
-    box-shadow 0.18s ease,
-    border-color 0.18s ease;
-}
-
-.panel-label {
-  font-size: 0.95rem;
-  font-weight: 800;
-  color: var(--accent-strong);
-  text-transform: uppercase;
-  letter-spacing: 0.12em;
-}
-
-.panel-value {
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--text-strong);
-}
-
-.panel-secondary {
-  background: var(--surface-muted);
-  position: relative;
-  justify-content: flex-start;
-  cursor: default;
-  transition:
-    transform 0.18s ease,
-    box-shadow 0.18s ease,
-    border-color 0.18s ease;
-}
-
-.lessons-panel {
-  justify-content: flex-start;
-  background: var(--surface-muted);
-  gap: 14px;
-}
-
-.lessons-panel .panel-label {
-  font-size: 0.85rem;
-  font-weight: 800;
-  color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-}
-
-.lessons-panel .panel-value {
-  font-size: 0.9rem;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.notifications-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
 }
 
 .panel-header {
@@ -554,102 +484,64 @@ const handleNotificationClick = (notificationId, senderId) => {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+  gap: 2px;
   width: 100%;
   text-align: left;
 }
 
+.panel-label {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: var(--accent-strong);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+
+.panel-value {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.panel-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--accent-strong);
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.panel-link:hover {
+  background: var(--surface-hover);
+}
+
 .notif-badge {
-  background: #ef4444;
-  color: white;
+  background: var(--danger);
+  color: #ffffff;
   font-size: 11px;
   font-weight: 700;
   padding: 3px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   display: inline-flex;
   justify-content: center;
   align-items: center;
   flex-shrink: 0;
 }
 
-.dashboard-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 24px;
-}
-
-.dashboard-card:first-child {
-  grid-column: 1 / -1;
-}
-
-.dashboard-card {
-  background: rgba(255, 255, 255, 0.9);
-  border: 1px solid rgba(148, 163, 184, 0.16);
-  border-radius: 32px;
-  padding: 28px;
-  box-shadow: 0 26px 60px rgba(15, 23, 42, 0.08);
-}
-
-:root[data-contrast='high'] .dashboard-card {
-  border-color: #000000;
-}
-
-:root[data-theme='dark'][data-contrast='high'] .dashboard-card {
-  border-color: #ffffff;
-}
-
-.clickable-card {
-  cursor: pointer;
-  transition:
-    transform 0.18s ease,
-    box-shadow 0.18s ease;
-}
-
-.clickable-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 32px 70px rgba(15, 23, 42, 0.12);
-}
-
-.dashboard-card h3 {
-  margin: 0 0 18px;
-  font-size: 1.12rem;
-  color: #111827;
-}
-
-.dashboard-card p,
-.dashboard-card span {
-  color: #475569;
-  font-size: 0.96rem;
-}
-
-.dashboard-card ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  gap: 16px;
-}
-
-.dashboard-card li {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 16px 0;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-}
-
-.dashboard-card li:last-child {
-  border-bottom: none;
-}
-
-.dashboard-card strong {
-  color: #111827;
-}
-
 .panel-content-window {
   flex: 1;
   min-height: 0;
   width: 100%;
-  border-radius: 20px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-soft);
   background: var(--surface-strong);
   padding: 4px 0;
@@ -672,10 +564,11 @@ const handleNotificationClick = (notificationId, senderId) => {
   padding: 16px 20px;
   cursor: pointer;
   border-bottom: 1px solid var(--border-soft);
-  transition: background 0.15s ease;
+  transition: background var(--motion-fast) ease;
 }
 
-.notifications-list li:hover {
+.notifications-list li:hover,
+.notifications-list li:focus-visible {
   background: var(--surface-hover);
 }
 
@@ -689,18 +582,20 @@ const handleNotificationClick = (notificationId, senderId) => {
   background: var(--accent-strong);
   border-radius: 50%;
   margin-top: 6px;
+  flex-shrink: 0;
 }
 
 .notif-info {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
 }
 
 .notif-text {
   margin: 0;
   font-size: 0.95rem;
-  color: var(--text-strong);
+  color: var(--text);
   font-weight: 600;
   line-height: 1.5;
 }
@@ -708,27 +603,48 @@ const handleNotificationClick = (notificationId, senderId) => {
 .notif-time {
   font-size: 0.85rem;
   color: var(--text-muted);
-  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 240px;
+  white-space: nowrap;
 }
 
 .home-lessons-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  list-style: none;
+  margin: 0;
   padding: 8px 10px 10px;
+  max-height: 320px;
+  overflow-y: auto;
+  gap: 8px;
 }
 
-.home-lesson-featured {
+.home-lesson {
+  display: flex;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid var(--border-soft);
+}
+
+.hl-avatar {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.hl-body {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 18px;
-  border-radius: 18px;
-  background: var(--accent-soft);
-  border: 1px solid var(--accent);
+  gap: 6px;
+  min-width: 0;
 }
 
 .hl-top {
@@ -738,14 +654,14 @@ const handleNotificationClick = (notificationId, senderId) => {
   flex-wrap: wrap;
 }
 
-.hl-name-featured {
-  font-size: 1.1rem;
+.hl-name {
+  font-size: 1rem;
   font-weight: 800;
   color: var(--text);
 }
 
-.hl-subject-featured {
-  font-size: 0.9rem;
+.hl-subject {
+  font-size: 0.85rem;
   color: var(--accent-strong);
   font-weight: 600;
 }
@@ -756,29 +672,29 @@ const handleNotificationClick = (notificationId, senderId) => {
   gap: 4px;
 }
 
-.hl-chip-featured {
+.hl-chip {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  background: var(--primary-color);
-  color: white;
+  background: var(--accent);
+  color: var(--accent-contrast);
   padding: 3px 10px;
-  border-radius: 8px;
-  font-size: 0.82rem;
+  border-radius: var(--radius-xs);
+  font-size: 0.78rem;
   font-weight: 700;
 }
 
-.hl-date-featured {
+.hl-date {
   font-size: 0.78rem;
   color: var(--text-muted);
   font-weight: 500;
-  margin-top: -4px;
 }
 
 .notifications-empty {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 8px;
   height: 100%;
   padding: 24px;
   text-align: center;
@@ -786,139 +702,78 @@ const handleNotificationClick = (notificationId, senderId) => {
   font-size: 0.95rem;
 }
 
-.modal-backdrop {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 100vw;
-  height: 100vh;
-  background: rgba(15, 23, 42, 0.4);
-  backdrop-filter: blur(8px);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  z-index: 1000;
-}
-
-.modal-content {
-  background: #ffffff;
-  width: 100%;
-  max-width: 560px;
-  border-radius: 32px;
-  box-shadow: 0 36px 90px rgba(15, 23, 42, 0.18);
-  overflow: hidden;
-}
-
-.modal-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 28px 30px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
-}
-
-.modal-header h3 {
+.notifications-empty p {
   margin: 0;
-  font-size: 1.2rem;
-  color: #111827;
 }
 
-.close-modal-btn {
-  background: none;
-  border: none;
-  font-size: 30px;
-  color: #64748b;
-  cursor: pointer;
-}
-
-.close-modal-btn:hover {
-  color: #111827;
-}
-
-.modal-body {
-  padding: 32px;
-  max-height: 420px;
-  overflow-y: auto;
-}
-
-.timeline {
+.skeleton-stack {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 12px;
+  padding: 20px;
 }
 
-.timeline-item {
-  display: flex;
-  gap: 18px;
-  padding-bottom: 20px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+.skeleton-line {
+  height: 14px;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(
+    90deg,
+    var(--surface-muted) 25%,
+    var(--surface-hover) 37%,
+    var(--surface-muted) 63%
+  );
+  background-size: 400% 100%;
+  animation: shimmer 1.4s ease infinite;
 }
 
-.timeline-item:last-child {
-  border-bottom: none;
-  padding-bottom: 0;
+.skeleton-line.wide {
+  width: 80%;
 }
 
-.timeline-icon {
-  font-size: 22px;
-  background: #eff6ff;
-  width: 48px;
-  height: 48px;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  border-radius: 16px;
+.skeleton-line.short {
+  width: 45%;
 }
 
-.timeline-details h4 {
-  margin: 0 0 6px;
-  font-size: 1rem;
-  color: #111827;
+@keyframes shimmer {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0 50%;
+  }
 }
 
-.timeline-details .teacher {
-  margin: 0 0 10px;
-  font-size: 0.96rem;
-  color: #475569;
-}
+@media (max-width: 900px) {
+  .home-shell {
+    gap: 16px;
+    padding-bottom: 0;
+  }
 
-.timeline-meta {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-}
+  .dashboard-top {
+    min-height: 160px;
+    padding: 22px 18px;
+  }
 
-.timeline-meta .time {
-  font-size: 0.95rem;
-  color: #64748b;
-}
+  .dashboard-title {
+    font-size: clamp(1.5rem, 5vw, 2.1rem);
+  }
 
-.status-badge {
-  font-size: 0.82rem;
-  font-weight: 700;
-  padding: 6px 10px;
-  border-radius: 999px;
-  text-transform: uppercase;
-}
+  .dashboard-hero-icon {
+    display: none;
+  }
 
-.status-badge.upcoming {
-  background: #fef3c7;
-  color: #b45309;
-}
+  .dashboard-panels {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
 
-.status-badge.confirmed {
-  background: #dcfce7;
-  color: #166534;
-}
+  .dashboard-panel {
+    min-height: auto;
+    padding: 16px 16px 12px;
+  }
 
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 0.25s ease;
-}
-
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
+  .notifications-list li {
+    padding: 14px 16px;
+  }
 }
 </style>

@@ -1,16 +1,28 @@
 <script setup>
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import { useAuth } from '@/composables/useAuth.js'
+import AppIcon from '@/components/AppIcon.vue'
+import { inject } from 'vue'
 
 const emit = defineEmits(['login'])
 
-const route = useRoute()
 const router = useRouter()
+const notify = inject('notify', () => {})
 const { isAuthenticated, profileData, profileName, profileInitial, signOut } = useAuth()
 
 function goToOwnProfile() {
   const nickname = profileData.value?.nickname || profileName.value
+  if (!nickname) return
   router.push('/user/' + encodeURIComponent(nickname))
+}
+
+async function handleSignOut() {
+  try {
+    await signOut()
+  } catch (error) {
+    console.error('Sign out failed:', error)
+    notify('Nie udało się wylogować. Spróbuj ponownie.')
+  }
 }
 </script>
 
@@ -23,9 +35,15 @@ function goToOwnProfile() {
       @click="goToOwnProfile"
       :aria-label="`Przejdź do profilu ${profileName}`"
     >
-      <img :src="profileData.profile_picture" class="avatar" />
+      <img :src="profileData.profile_picture" class="avatar" alt="" />
     </button>
-    <button v-else class="user-avatar click" type="button" @click="goToOwnProfile">
+    <button
+      v-else
+      class="user-avatar click"
+      type="button"
+      @click="goToOwnProfile"
+      :aria-label="`Przejdź do profilu ${profileName || 'użytkownika'}`"
+    >
       {{ profileInitial }}
     </button>
     <button
@@ -36,34 +54,19 @@ function goToOwnProfile() {
     >
       {{ profileName }}
     </button>
-    <button class="logout-btn" type="button" @click="signOut" title="Wyloguj się">
-      <svg
-        viewBox="0 0 24 24"
-        width="16"
-        height="16"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      >
-        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-        <polyline points="16 17 21 12 16 7" />
-        <line x1="21" y1="12" x2="9" y2="12" />
-      </svg>
+    <button
+      class="logout-btn"
+      type="button"
+      @click="handleSignOut"
+      aria-label="Wyloguj się"
+      title="Wyloguj się"
+    >
+      <AppIcon name="logout" :size="18" />
     </button>
   </div>
-  <button v-else class="login-btn" type="button" @click="$emit('login')">
-    <svg class="login-icon" viewBox="0 0 24 24" width="18" height="18" fill="none">
-      <circle cx="12" cy="8" r="4" stroke="currentColor" stroke-width="1.6" />
-      <path
-        d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"
-        stroke="currentColor"
-        stroke-width="1.6"
-        stroke-linecap="round"
-      />
-    </svg>
-    <span>Zaloguj się</span>
+  <button v-else class="login-btn" type="button" aria-label="Zaloguj się" @click="emit('login')">
+    <AppIcon name="login" :size="20" />
+    <span class="login-label">Zaloguj się</span>
   </button>
 </template>
 
@@ -71,9 +74,9 @@ function goToOwnProfile() {
 .user-menu {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 16px;
-  border-radius: 999px;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-pill);
   background-color: var(--surface-strong);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-soft);
@@ -93,26 +96,19 @@ function goToOwnProfile() {
   color: var(--text-strong);
   font-size: 0.95rem;
   font-weight: 700;
-  font-family: Inter, system-ui, sans-serif;
   flex-shrink: 0;
   overflow: hidden;
-  box-shadow: var(--shadow-soft);
   cursor: pointer;
-  transition:
-    transform 0.18s ease,
-    box-shadow 0.18s ease,
-    border-color 0.18s ease;
 }
 
 .user-avatar {
   background-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-contrast);
 }
 
 .avatar-button:hover,
 .user-avatar:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.14);
+  border-color: var(--accent);
 }
 
 .avatar-button:active,
@@ -120,37 +116,23 @@ function goToOwnProfile() {
   transform: scale(0.96);
 }
 
-.avatar-button:focus-visible,
-.user-avatar:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(79, 117, 199, 0.16);
-}
-
 .user-email {
-  font-family: Inter, system-ui, sans-serif;
-  font-size: 0.92rem;
+  font-size: 0.9rem;
   font-weight: 600;
   color: var(--text);
-  max-width: 140px;
+  max-width: 150px;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   border: none;
   background: transparent;
-  padding: 8px 12px 8px 0;
-  border-radius: 8px;
+  padding: 8px 6px;
+  border-radius: var(--radius-xs);
   cursor: pointer;
-  transition:
-    background 0.18s,
-    color 0.18s;
 }
 
 .user-email:hover {
-  background: rgba(79, 117, 199, 0.08);
-}
-
-.user-email:active {
-  background: rgba(79, 117, 199, 0.12);
+  background: var(--surface-hover);
 }
 
 .logout-btn {
@@ -162,47 +144,33 @@ function goToOwnProfile() {
   border: none;
   border-radius: 50%;
   background: var(--accent-soft);
-  color: var(--muted);
+  color: var(--accent-strong);
   cursor: pointer;
-  transition:
-    background 0.18s,
-    color 0.18s,
-    transform 0.18s;
 }
 
 .logout-btn:hover {
-  background: rgba(79, 117, 199, 0.16);
-  color: var(--text);
-  transform: translateY(-1px);
+  background: var(--surface-hover);
 }
 
 .login-btn {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 13px 22px;
-  border: none;
-  border-radius: 999px;
-  background: linear-gradient(135deg, var(--accent), var(--accent-strong));
-  color: #ffffff;
-  font-family: Inter, system-ui, sans-serif;
-  font-size: 1rem;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 18px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 0.95rem;
   font-weight: 700;
   cursor: pointer;
-  box-shadow: 0 14px 36px rgba(79, 117, 199, 0.16);
+  box-shadow: var(--shadow-soft);
   white-space: nowrap;
 }
 
 .login-btn:hover {
-  box-shadow: 0 18px 44px rgba(79, 117, 199, 0.22);
-}
-
-.login-btn:active {
-  box-shadow: 0 8px 20px rgba(79, 117, 199, 0.16);
-}
-
-.login-icon {
-  flex-shrink: 0;
+  background: var(--primary-hover);
 }
 
 .click {
@@ -219,11 +187,8 @@ function goToOwnProfile() {
 
 @media (max-width: 768px) {
   .user-menu {
-    padding: 4px;
-    flex-shrink: 0;
+    padding: 3px;
     gap: 2px;
-    border-radius: 999px;
-    margin: 0 0 0 -2px;
   }
 
   .user-email {
@@ -237,20 +202,21 @@ function goToOwnProfile() {
   }
 
   .logout-btn {
-    width: 26px;
-    height: 26px;
+    width: 28px;
+    height: 28px;
   }
 
   .login-btn {
     width: 40px;
     height: 40px;
+    min-height: 40px;
     padding: 0;
-    min-width: 40px;
     justify-content: center;
     border-radius: 50%;
   }
 
-  .login-btn span {
+  .login-btn span:not(.material-symbols-rounded),
+  .login-label {
     display: none;
   }
 }

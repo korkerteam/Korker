@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+Disallow: /?panel=profile
+Disallow: /?panel=teachers
+Disallow: /?panel=calendar

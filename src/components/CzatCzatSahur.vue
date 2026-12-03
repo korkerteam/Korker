@@ -1,10 +1,13 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted, inject, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, inject, watch, nextTick } from 'vue'
 import { useAuth } from '@/composables/useAuth.js'
 import { useMessaging } from '@/composables/useMessaging.js'
 import ChatFab from './chat/ChatFab.vue'
 import ChatContactList from './chat/ChatContactList.vue'
 import ChatConversation from './chat/ChatConversation.vue'
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 const { isAuthenticated, openAuthModal } = useAuth()
 const {
@@ -26,16 +29,11 @@ const { showChatGlobal: showChat, chatTargetUserId } = inject('globalChat', {
 })
 
 const totalUnread = computed(() =>
-  conversations.value.reduce((sum, conversation) => sum + (conversation.unread || 0), 0),
+  (conversations.value || []).reduce((sum, conversation) => sum + (conversation.unread || 0), 0),
 )
 const panel = ref(null)
-
-function onClickOutside(e) {
-  if (panel.value && !panel.value.contains(e.target) && !e.target.closest('.fab')) {
-    showChat.value = false
-    closeConversation()
-  }
-}
+let originalOverflow = ''
+let lastFocused = null
 
 watch(chatTargetUserId, (userId) => {
   if (userId) {
@@ -44,8 +42,19 @@ watch(chatTargetUserId, (userId) => {
   }
 })
 
-watch(showChat, (v) => {
-  document.body.style.overflow = v ? 'hidden' : originalOverflow
+watch(showChat, async (open) => {
+  if (typeof document === 'undefined') return
+  document.body.style.overflow = open ? 'hidden' : originalOverflow
+
+  if (open) {
+    lastFocused = document.activeElement
+    await nextTick()
+    const target = panel.value?.querySelector(FOCUSABLE)
+    ;(target || panel.value)?.focus?.()
+  } else {
+    if (lastFocused && typeof lastFocused.focus === 'function') lastFocused.focus()
+    lastFocused = null
+  }
 })
 
 watch(
@@ -58,17 +67,44 @@ watch(
   { immediate: true },
 )
 
-const originalOverflow = document.body.style.overflow || ''
+function handleKeydown(event) {
+  if (!showChat.value) return
+
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    handleClose()
+    return
+  }
+
+  if (event.key !== 'Tab' || !panel.value) return
+
+  const nodes = Array.from(panel.value.querySelectorAll(FOCUSABLE)).filter(
+    (node) => node.offsetParent !== null,
+  )
+  if (nodes.length === 0) return
+
+  const first = nodes[0]
+  const last = nodes[nodes.length - 1]
+
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first.focus()
+  }
+}
 
 onMounted(() => {
-  document.addEventListener('click', onClickOutside)
+  originalOverflow = document.body.style.overflow || ''
+  document.addEventListener('keydown', handleKeydown)
   if (isAuthenticated.value) {
     loadConversations()
   }
 })
 
 onUnmounted(() => {
-  document.removeEventListener('click', onClickOutside)
+  document.removeEventListener('keydown', handleKeydown)
   document.body.style.overflow = originalOverflow
 })
 
@@ -112,12 +148,21 @@ async function handleSend(content, files) {
 </script>
 
 <template>
-  <ChatFab :unread-count="totalUnread" :hidden="hideFab" @toggle="toggle" />
+  <ChatFab :unread-count="totalUnread" :hidden="hideFab" :expanded="showChat" @toggle="toggle" />
   <Transition name="fade">
-    <div v-if="showChat" class="backdrop"></div>
+    <div v-if="showChat" class="backdrop" aria-hidden="true" @click="handleClose"></div>
   </Transition>
   <Transition name="slide" appear>
-    <div v-if="showChat" ref="panel" class="chat-drawer" @click.stop>
+    <div
+      v-if="showChat"
+      ref="panel"
+      class="chat-drawer"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Czat"
+      tabindex="-1"
+      @click.stop
+    >
       <ChatContactList
         v-if="list"
         :conversations="conversations"
@@ -143,17 +188,16 @@ async function handleSend(content, files) {
 .backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1090;
-  background: rgba(15, 23, 42, 0.25);
+  z-index: var(--z-backdrop);
+  background: rgba(2, 6, 23, 0.45);
 }
 .chat-drawer {
   position: fixed;
   top: 0;
   right: 0;
-  z-index: 1100;
-  width: 100%;
-  min-width: 400px;
-  max-width: min(40vw, 600px);
+  z-index: var(--z-drawer);
+  width: min(400px, 100vw);
+  max-width: 100vw;
   height: 100vh;
   height: 100dvh;
   background: var(--surface-strong);

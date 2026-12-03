@@ -3,6 +3,7 @@ import { ref, computed, inject, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { supabase } from '@/lib/supabase.js'
 import LoadingBox from '@/components/LoadingBox.vue'
+import AppIcon from '@/components/AppIcon.vue'
 import { useAuth } from '@/composables/useAuth.js'
 import { notifyLessonRequest } from '@/services/emailNotifications.js'
 
@@ -20,11 +21,10 @@ const props = defineProps({
 
 const router = useRouter()
 const route = useRoute()
-const loading = ref(false)
-const selectedTeacher = ref(null)
 const { isAuthenticated, openAuthModal, user } = useAuth()
-const { openChatWithUser } = inject('globalChat')
+const globalChat = inject('globalChat', null)
 
+const selectedTeacher = ref(null)
 const showTimetable = ref(false)
 const timetableData = ref(null)
 const timetableLoading = ref(false)
@@ -35,9 +35,12 @@ const busySlots = ref(new Set())
 const submitting = ref(false)
 const deleting = ref(null)
 const feedbackMessage = ref('')
+const feedbackIsError = ref(false)
 const dayKeys = ['Poniedziałek', 'Wtorek', 'Środa', 'Czwartek', 'Piątek', 'Sobota', 'Niedziela']
 const dayAbbr = ['Pn', 'Wt', 'Śr', 'Cz', 'Pt', 'Sb', 'Nd']
 const gridHours = Array.from({ length: 24 }, (_, i) => i)
+let openRequestId = 0
+let removeTimer = null
 
 function slotLabel(hour) {
   return `${String(hour).padStart(2, '0')}:00-${String((hour + 1) % 24).padStart(2, '0')}:00`
@@ -63,33 +66,93 @@ function isBusy(day, hour) {
   return busySlots.value.has(slotKey(day, hour))
 }
 
+function cellDisabled(day, hour) {
+  return !hasSlot(day, hour) || isRequested(day, hour) || isBusy(day, hour)
+}
+
+function cellLabel(day, hour) {
+  const status = isBusy(day, hour)
+    ? 'zajęte'
+    : isRequested(day, hour)
+      ? 'zarezerwowane'
+      : isSelected(day, hour)
+        ? 'wybrane'
+        : hasSlot(day, hour)
+          ? 'dostępne'
+          : 'niedostępne'
+  return `${day}, ${slotLabel(hour)} — ${status}`
+}
+
 function toggleSlot(day, hour) {
-  if (!hasSlot(day, hour) || isRequested(day, hour) || isBusy(day, hour)) return
+  if (cellDisabled(day, hour)) return
   const key = slotKey(day, hour)
   const next = new Set(selectedSlots.value)
-  if (next.has(key)) {
-    next.delete(key)
-  } else {
-    next.add(key)
-  }
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
   selectedSlots.value = next
+}
+
+function onCellKeydown(event, day, hour) {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    toggleSlot(day, hour)
+  }
 }
 
 function getTeacherIdentifier(teacher) {
   return teacher.nickname || teacher.auth_id || teacher.id
 }
 
+function tutorIdOf(teacher) {
+  return teacher?.auth_id || teacher?.id || null
+}
+
+function masksToKeys(masks) {
+  const keys = new Set()
+  if (!Array.isArray(masks)) return keys
+  masks.forEach((mask, dayIndex) => {
+    if (typeof mask !== 'number' || mask <= 0) return
+    for (let hour = 0; hour < 24; hour++) {
+      if (mask & (1 << hour)) keys.add(slotKey(dayKeys[dayIndex], hour))
+    }
+  })
+  return keys
+}
+
+function keysToMasks(keys) {
+  const masks = dayKeys.map(() => 0)
+  for (const key of keys) {
+    const dashIndex = key.lastIndexOf('-')
+    const day = key.slice(0, dashIndex)
+    const hour = parseInt(key.slice(dashIndex + 1), 10)
+    const dayIndex = dayKeys.indexOf(day)
+    if (dayIndex !== -1 && hour >= 0 && hour < 24) masks[dayIndex] |= 1 << hour
+  }
+  return masks
+}
+
 async function openTimetable(teacher) {
+  if (!teacher || timetableLoading.value) return
+  const requestId = ++openRequestId
   selectedTeacher.value = teacher
   showTimetable.value = true
   timetableLoading.value = true
-  router.replace({ query: { panel: 'teachers', plan: getTeacherIdentifier(teacher) } })
   timetableError.value = ''
   timetableData.value = null
   selectedSlots.value = new Set()
   requestedSlots.value = new Set()
+  busySlots.value = new Set()
+  feedbackMessage.value = ''
+  router.replace({
+    query: { ...route.query, panel: 'teachers', plan: getTeacherIdentifier(teacher) },
+  })
 
-  const tutorId = teacher.auth_id || teacher.id
+  const tutorId = tutorIdOf(teacher)
+  if (!tutorId) {
+    timetableError.value = 'Nie udało się ustalić profilu nauczyciela.'
+    timetableLoading.value = false
+    return
+  }
 
   const [tutorResult, requestsResult, busyResult] = await Promise.all([
     supabase.from('users').select('tutor_post').eq('id', teacher.id).maybeSingle(),
@@ -108,6 +171,8 @@ async function openTimetable(teacher) {
       .eq('status', 'approved'),
   ])
 
+  if (requestId !== openRequestId) return
+
   if (tutorResult.error) {
     timetableError.value = 'Nie udało się załadować planu zajęć.'
   } else if (tutorResult.data?.tutor_post) {
@@ -121,19 +186,7 @@ async function openTimetable(teacher) {
   if (requestsResult.data) {
     const requested = new Set()
     for (const req of requestsResult.data) {
-      const masks = req.requested_slots
-      if (Array.isArray(masks)) {
-        for (let dayIdx = 0; dayIdx < masks.length; dayIdx++) {
-          const mask = masks[dayIdx]
-          if (typeof mask === 'number' && mask > 0) {
-            for (let h = 0; h < 24; h++) {
-              if (mask & (1 << h)) {
-                requested.add(slotKey(dayKeys[dayIdx], h))
-              }
-            }
-          }
-        }
-      }
+      masksToKeys(req.requested_slots).forEach((key) => requested.add(key))
     }
     requestedSlots.value = requested
   }
@@ -141,19 +194,7 @@ async function openTimetable(teacher) {
   if (busyResult.data) {
     const busy = new Set()
     for (const req of busyResult.data) {
-      const masks = req.requested_slots
-      if (Array.isArray(masks)) {
-        for (let dayIdx = 0; dayIdx < masks.length; dayIdx++) {
-          const mask = masks[dayIdx]
-          if (typeof mask === 'number' && mask > 0) {
-            for (let h = 0; h < 24; h++) {
-              if (mask & (1 << h)) {
-                busy.add(slotKey(dayKeys[dayIdx], h))
-              }
-            }
-          }
-        }
-      }
+      masksToKeys(req.requested_slots).forEach((key) => busy.add(key))
     }
     busySlots.value = busy
   }
@@ -162,6 +203,7 @@ async function openTimetable(teacher) {
 }
 
 function closeTimetable() {
+  openRequestId++
   showTimetable.value = false
   selectedTeacher.value = null
   timetableData.value = null
@@ -171,219 +213,168 @@ function closeTimetable() {
   requestedSlots.value = new Set()
   busySlots.value = new Set()
   feedbackMessage.value = ''
-  router.replace({ query: { panel: 'teachers' } })
+  router.replace({ query: { ...route.query, panel: 'teachers', plan: undefined } })
 }
 
 async function submitLessonRequest() {
   if (!user.value) {
+    feedbackIsError.value = true
     feedbackMessage.value = 'Musisz być zalogowany, aby umówić lekcję.'
     return
   }
   if (selectedSlots.value.size === 0) {
+    feedbackIsError.value = true
     feedbackMessage.value = 'Wybierz przynajmniej jeden termin z planu zajęć.'
     return
   }
+
   submitting.value = true
   feedbackMessage.value = ''
 
-  const { data: existingRequests } = await supabase
-    .from('lesson_requests')
-    .select('requested_slots')
-    .eq('student_id', user.value.id)
-    .in('status', ['pending', 'approved'])
+  try {
+    const { data: existingRequests, error: existingError } = await supabase
+      .from('lesson_requests')
+      .select('requested_slots')
+      .eq('student_id', user.value.id)
+      .in('status', ['pending', 'approved'])
 
-  if (existingRequests?.length) {
-    const bookedSlots = new Set()
-    for (const req of existingRequests) {
-      const masks = req.requested_slots
-      if (Array.isArray(masks)) {
-        for (let dayIdx = 0; dayIdx < masks.length; dayIdx++) {
-          const mask = masks[dayIdx]
-          if (typeof mask === 'number' && mask > 0) {
-            for (let h = 0; h < 24; h++) {
-              if (mask & (1 << h)) {
-                bookedSlots.add(slotKey(dayKeys[dayIdx], h))
-              }
-            }
-          }
+    if (existingError) throw existingError
+
+    if (existingRequests?.length) {
+      const bookedSlots = new Set()
+      for (const req of existingRequests) {
+        masksToKeys(req.requested_slots).forEach((key) => bookedSlots.add(key))
+      }
+      for (const key of selectedSlots.value) {
+        if (bookedSlots.has(key)) {
+          const dashIndex = key.lastIndexOf('-')
+          const day = key.slice(0, dashIndex)
+          const hour = key.slice(dashIndex + 1)
+          feedbackIsError.value = true
+          feedbackMessage.value = `Masz już zaplanowaną lekcję w ${day} o ${hour}:00. Wybierz inny termin.`
+          return
         }
       }
     }
-    for (const key of selectedSlots.value) {
-      if (bookedSlots.has(key)) {
-        const dashIdx = key.lastIndexOf('-')
-        const day = key.slice(0, dashIdx)
-        const hour = key.slice(dashIdx + 1)
-        feedbackMessage.value = `Masz już zaplanowaną lekcję w ${day} o ${hour}:00. Wybierz inny termin.`
-        submitting.value = false
-        return
-      }
-    }
-  }
 
-  const masks = dayKeys.map(() => 0)
-  for (const key of selectedSlots.value) {
-    const dashIdx = key.lastIndexOf('-')
-    const day = key.slice(0, dashIdx)
-    const hour = parseInt(key.slice(dashIdx + 1), 10)
-    const dayIdx = dayKeys.indexOf(day)
-    if (dayIdx !== -1) {
-      masks[dayIdx] |= 1 << hour
-    }
-  }
+    const { error } = await supabase.from('lesson_requests').insert({
+      student_id: user.value.id,
+      tutor_id: tutorIdOf(selectedTeacher.value),
+      requested_slots: keysToMasks(selectedSlots.value),
+      status: 'pending',
+    })
 
-  const { error } = await supabase.from('lesson_requests').insert({
-    student_id: user.value.id,
-    tutor_id: selectedTeacher.value.auth_id || selectedTeacher.value.id,
-    requested_slots: masks,
-    status: 'pending',
-  })
+    if (error) throw error
 
-  submitting.value = false
-  if (error) {
-    feedbackMessage.value = 'Nie udało się wysłać prośby. Spróbuj ponownie.'
-  } else {
-    feedbackMessage.value = 'Prośba o lekcje została wysłana!'
+    feedbackIsError.value = false
+    feedbackMessage.value = 'Prośba o lekcję została wysłana!'
     const sentSlots = [...selectedSlots.value]
-    for (const key of sentSlots) {
-      requestedSlots.value.add(key)
-    }
+    for (const key of sentSlots) requestedSlots.value.add(key)
     selectedSlots.value = new Set()
 
-    const tutorId = selectedTeacher.value.auth_id || selectedTeacher.value.id
+    const tutorId = tutorIdOf(selectedTeacher.value)
     const { data: tutorEmail } = await supabase.rpc('get_user_email', { target_id: tutorId })
     if (tutorEmail) {
       const slotStr = sentSlots
         .map((key) => {
-          const dashIdx = key.lastIndexOf('-')
-          const day = key.slice(0, dashIdx)
-          const hour = key.slice(dashIdx + 1)
-          return `${day} ${hour}:00`
+          const dashIndex = key.lastIndexOf('-')
+          return `${key.slice(0, dashIndex)} ${key.slice(dashIndex + 1)}:00`
         })
         .slice(0, 2)
         .join(', ')
       notifyLessonRequest(tutorEmail, user.value?.email || 'Student', slotStr)
     }
+  } catch (error) {
+    console.error('Lesson request failed:', error)
+    feedbackIsError.value = true
+    feedbackMessage.value = 'Nie udało się wysłać prośby. Spróbuj ponownie.'
+  } finally {
+    submitting.value = false
   }
 }
 
 watch(
   () => [props.teachers, route.query.plan],
   ([teachers, planId]) => {
-    if (planId && teachers?.length) {
-      const teacher = teachers.find((t) => getTeacherIdentifier(t) === planId)
-      if (teacher && !showTimetable.value) {
-        openTimetable(teacher)
-      }
+    if (planId && teachers?.length && !showTimetable.value) {
+      const teacher = teachers.find((entry) => getTeacherIdentifier(entry) === planId)
+      if (teacher) openTimetable(teacher)
     }
   },
   { immediate: true },
 )
 
 function getDisplayName(teacher, nameOrNickname = 'name') {
-  if (nameOrNickname === 'nickname' && teacher.nickname) {
-    return teacher.nickname
-  } else {
-    const fullName = [teacher.name, teacher.surname].filter(Boolean).join(' ')
-    return fullName || teacher.name
-  }
-}
-
-const teacherImageMap = {
-  'Anna Kowalska':
-    'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=800&q=80',
-  'Piotr Nowak':
-    'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=800&q=80',
-  'Marta Wiśniewska':
-    'https://images.unsplash.com/photo-1488426862026-3ee34a7d66df?auto=format&fit=crop&w=800&q=80',
-  'Jakub Zieliński':
-    'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=800&q=80',
-  'Katarzyna Sobczak':
-    'https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=800&q=80',
-  'Maciej Płaczek':
-    'https://images.unsplash.com/photo-1507591064344-4c6ce005b128?auto=format&fit=crop&w=800&q=80',
-  'Natalia Wójcik':
-    'https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=800&q=80',
-  'Oliwier Kaczmarek':
-    'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=800&q=80',
-  'Patrycja Marek':
-    'https://images.unsplash.com/photo-1524504388940-b1c1722653e1?auto=format&fit=crop&w=800&q=80',
+  if (!teacher) return ''
+  if (nameOrNickname === 'nickname' && teacher.nickname) return teacher.nickname
+  return (
+    [teacher.name, teacher.surname].filter(Boolean).join(' ') || teacher.nickname || 'Korepetytor'
+  )
 }
 
 const isMany = computed(() => (props.teachers || []).length > 5)
 
 function getTeacherImage(teacher) {
-  return teacher?.profile_picture || teacherImageMap[teacher?.name] || ''
+  return teacher?.profile_picture || ''
 }
 
 function getFirstOffer(teacher) {
-  const tp = teacher?.tutor_post
-  if (!tp) return null
-  return Array.isArray(tp) ? tp[0] || null : tp
+  const tutorPost = teacher?.tutor_post
+  if (!tutorPost) return null
+  return Array.isArray(tutorPost) ? tutorPost[0] || null : tutorPost
 }
 
 function getTeacherSubject(teacher) {
-  const offer = getFirstOffer(teacher)
-  return offer?.subject || ''
+  return getFirstOffer(teacher)?.subject || ''
 }
 
 function getTeacherLevel(teacher) {
-  const offer = getFirstOffer(teacher)
-  return offer?.level || ''
+  return getFirstOffer(teacher)?.level || ''
 }
 
 function onShow(teacher) {
-  const identifier = teacher.nickname || teacher.auth_id
-  if (identifier) {
-    router.push('/user/' + identifier)
-  }
+  emit('show-teacher', teacher)
 }
 
-let removeTimer = null
-
 function onRemove(teacher) {
-  const pid = teacher.auth_id || teacher.id
-  if (!pid || deleting.value) return
-  deleting.value = pid
+  const id = tutorIdOf(teacher)
+  if (!id || deleting.value) return
+  deleting.value = id
   clearTimeout(removeTimer)
   removeTimer = setTimeout(() => {
     emit('remove-teacher', teacher)
     selectedTeacher.value = null
     deleting.value = null
-  }, 600)
-}
-
-function goBack() {
-  selectedTeacher.value = null
+  }, 400)
 }
 
 function openChat(teacher) {
   if (!teacher) return
-  openChatWithUser(teacher.auth_id || teacher.id)
+  globalChat?.openChatWithUser?.(tutorIdOf(teacher))
+}
+
+function goToSearch() {
+  router.push({ query: { ...route.query, panel: 'search' } })
 }
 </script>
 
 <template>
-  <LoadingBox v-if="loading" />
-  <div
-    v-else
+  <section
     class="teacher-panel"
-    :class="{
-      compact: isMany && !showTimetable,
-      'guest-state': !isAuthenticated,
-      'plan-full': showTimetable,
-    }"
+    :class="{ compact: isMany && !showTimetable, 'plan-full': showTimetable }"
   >
     <div v-if="!isAuthenticated" class="auth-required-card">
+      <AppIcon name="group" :size="44" />
       <h3>Aby zobaczyć swoich nauczycieli</h3>
       <p>
         Zarejestruj konto lub zaloguj się, żeby przeglądać swoją listę nauczycieli i zarządzać nią.
       </p>
       <div class="auth-actions">
-        <button class="btn-primary" type="button" @click="openAuthModal('login')">
+        <button class="btn btn-primary" type="button" @click="openAuthModal('login')">
+          <AppIcon name="login" :size="20" />
           Zaloguj się
         </button>
-        <button class="btn-secondary" type="button" @click="openAuthModal('signup')">
+        <button class="btn btn-secondary" type="button" @click="openAuthModal('signup')">
           Zarejestruj się
         </button>
       </div>
@@ -391,70 +382,96 @@ function openChat(teacher) {
 
     <template v-else-if="!selectedTeacher">
       <div class="teacher-header">
-        <div>
-          <h3>{{ props.isTutorAccount ? 'Moi Studenci' : 'Moi Nauczyciele' }}</h3>
-        </div>
+        <h2>{{ props.isTutorAccount ? 'Moi studenci' : 'Moi nauczyciele' }}</h2>
+        <button class="btn btn-secondary btn-sm" type="button" @click="goToSearch">
+          <AppIcon name="search" :size="18" />
+          Szukaj
+        </button>
       </div>
 
       <div class="teacher-card-list">
         <template v-if="teachers.length">
-          <div v-for="teacher in teachers" :key="teacher.id || teacher.name" class="teacher-row">
+          <article
+            v-for="teacher in teachers"
+            :key="teacher.auth_id || teacher.id || teacher.name"
+            class="teacher-row"
+          >
             <div class="avatar">
               <img
                 v-if="getTeacherImage(teacher)"
                 :src="getTeacherImage(teacher)"
-                :alt="getDisplayName(teacher)"
+                :alt="''"
+                loading="lazy"
               />
               <span v-else>{{ getDisplayName(teacher).charAt(0) }}</span>
             </div>
             <div class="meta">
-              <div v-if="teacher.nickname">
-                <div class="name">{{ getDisplayName(teacher, 'name') }}</div>
-                <div class="nickname-name">{{ getDisplayName(teacher, 'nickname') }}</div>
-              </div>
-              <div v-else class="name">{{ getDisplayName(teacher, 'name') }}</div>
+              <div class="name">{{ getDisplayName(teacher) }}</div>
+              <div v-if="teacher.nickname" class="nickname-name">{{ teacher.nickname }}</div>
               <div class="details">
-                {{ getTeacherSubject(teacher)
+                {{ getTeacherSubject(teacher) || 'Brak przedmiotu'
                 }}<span v-if="getTeacherLevel(teacher)"> • {{ getTeacherLevel(teacher) }}</span>
               </div>
             </div>
             <div class="actions">
-              <button class="btn small" @click="onShow(teacher)">Pokaż</button>
-              <button class="btn small" @click.stop="openChat(teacher)">Napisz</button>
+              <button class="btn btn-secondary btn-sm" type="button" @click="onShow(teacher)">
+                <AppIcon name="person" :size="18" />
+                Pokaż
+              </button>
+              <button class="btn btn-secondary btn-sm" type="button" @click="openChat(teacher)">
+                <AppIcon name="forum" :size="18" />
+                Napisz
+              </button>
               <button
                 v-if="!props.isTutorAccount"
-                class="btn small accent"
+                class="btn btn-primary btn-sm"
+                type="button"
                 @click="openTimetable(teacher)"
               >
+                <AppIcon name="calendar_add_on" :size="18" />
                 Plan
               </button>
               <button
-                class="btn small ghost dziendobry"
+                class="btn btn-ghost btn-sm remove-btn"
+                type="button"
                 :disabled="deleting === (teacher.auth_id || teacher.id)"
                 @click="onRemove(teacher)"
               >
                 <span
                   v-if="deleting === (teacher.auth_id || teacher.id)"
                   class="del-spinner"
+                  aria-hidden="true"
                 ></span>
-                <span v-else>Usuń</span>
+                <AppIcon v-else name="person_remove" :size="18" />
+                <span class="visually-hidden">Usuń {{ getDisplayName(teacher) }}</span>
               </button>
             </div>
-          </div>
+          </article>
         </template>
-        <p v-else class="empty-state">
-          {{
-            props.isTutorAccount
-              ? 'Nie masz jeszcze żadnych studentów.'
-              : 'Wybierz nauczycieli korzystając z funkcji "Szukaj korepetycji"'
-          }}
-        </p>
+
+        <div v-else class="empty-state">
+          <AppIcon name="bookmark_added" :size="44" />
+          <p>
+            {{
+              props.isTutorAccount
+                ? 'Nie masz jeszcze żadnych studentów.'
+                : 'Nie masz jeszcze zapisanych nauczycieli.'
+            }}
+          </p>
+          <button class="btn btn-primary btn-sm" type="button" @click="goToSearch">
+            <AppIcon name="search" :size="18" />
+            Szukaj korepetycji
+          </button>
+        </div>
       </div>
     </template>
 
     <template v-else-if="selectedTeacher && !showTimetable">
       <div class="profile-header">
-        <button class="back-button" @click="goBack">← Wróć</button>
+        <button class="back-button" type="button" @click="selectedTeacher = null">
+          <AppIcon name="arrow_back" :size="20" />
+          Wróć
+        </button>
       </div>
 
       <div class="profile-content">
@@ -462,7 +479,7 @@ function openChat(teacher) {
           <img
             v-if="getTeacherImage(selectedTeacher)"
             :src="getTeacherImage(selectedTeacher)"
-            :alt="getDisplayName(selectedTeacher)"
+            alt=""
           />
           <div v-else class="image-placeholder">
             {{ getDisplayName(selectedTeacher).charAt(0) }}
@@ -472,17 +489,17 @@ function openChat(teacher) {
         <div class="profile-info">
           <h2 class="profile-name">{{ getDisplayName(selectedTeacher) }}</h2>
           <p class="profile-meta">
-            {{ getTeacherSubject(selectedTeacher)
-            }}<span v-if="getTeacherLevel(selectedTeacher)">
-              • {{ getTeacherLevel(selectedTeacher) }}</span
+            {{ getTeacherSubject(selectedTeacher) }}
+            <span v-if="getTeacherLevel(selectedTeacher)"
+              >• {{ getTeacherLevel(selectedTeacher) }}</span
             >
           </p>
 
           <div class="bio-section">
-            <p class="profile-bio">{{ selectedTeacher.bio }}</p>
+            <p class="profile-bio">{{ selectedTeacher.bio || 'Brak opisu.' }}</p>
           </div>
 
-          <div v-if="selectedTeacher.tags" class="tags-section">
+          <div v-if="selectedTeacher.tags?.length" class="tags-section">
             <div class="tags-label">Specjalizacje:</div>
             <div class="tags-grid">
               <span v-for="tag in selectedTeacher.tags" :key="tag" class="tag">{{ tag }}</span>
@@ -490,15 +507,18 @@ function openChat(teacher) {
           </div>
 
           <button
-            class="remove-button"
+            class="btn btn-danger"
+            type="button"
             :disabled="deleting === (selectedTeacher.auth_id || selectedTeacher.id)"
             @click="onRemove(selectedTeacher)"
           >
             <span
               v-if="deleting === (selectedTeacher.auth_id || selectedTeacher.id)"
               class="del-spinner"
+              aria-hidden="true"
             ></span>
-            <span v-else>Usuń z listy</span>
+            <AppIcon v-else name="person_remove" :size="20" />
+            Usuń z listy
           </button>
         </div>
       </div>
@@ -506,48 +526,55 @@ function openChat(teacher) {
 
     <template v-else-if="selectedTeacher && showTimetable">
       <div class="profile-header">
-        <button class="back-button" @click="closeTimetable">← Wróć</button>
+        <button class="back-button" type="button" @click="closeTimetable">
+          <AppIcon name="arrow_back" :size="20" />
+          Wróć
+        </button>
       </div>
 
       <div class="plan-layout">
-        <div class="plan-sidebar">
+        <aside class="plan-sidebar">
           <div class="plan-avatar">
             <img
               v-if="getTeacherImage(selectedTeacher)"
               :src="getTeacherImage(selectedTeacher)"
-              :alt="getDisplayName(selectedTeacher)"
+              alt=""
             />
             <span v-else>{{ getDisplayName(selectedTeacher).charAt(0) }}</span>
           </div>
           <h2 class="plan-name">{{ getDisplayName(selectedTeacher) }}</h2>
           <p class="plan-meta">
-            {{ getTeacherSubject(selectedTeacher)
-            }}<span v-if="getTeacherLevel(selectedTeacher)">
-              • {{ getTeacherLevel(selectedTeacher) }}</span
+            {{ getTeacherSubject(selectedTeacher) }}
+            <span v-if="getTeacherLevel(selectedTeacher)"
+              >• {{ getTeacherLevel(selectedTeacher) }}</span
             >
           </p>
 
-          <button class="plan-action-button" :disabled="submitting" @click="submitLessonRequest">
-            {{ submitting ? 'Wysyłanie...' : 'Umów lekcję' }}
+          <button
+            class="btn btn-primary plan-action-button"
+            type="button"
+            :disabled="submitting"
+            @click="submitLessonRequest"
+          >
+            <AppIcon v-if="submitting" name="progress_activity" :size="20" class="spin" />
+            <AppIcon v-else name="event_available" :size="20" />
+            {{ submitting ? 'Wysyłanie…' : 'Umów lekcję' }}
           </button>
           <p
             v-if="feedbackMessage"
             class="plan-feedback"
-            :class="{
-              success:
-                !feedbackMessage.includes('Nie udało') &&
-                !feedbackMessage.includes('Musisz') &&
-                !feedbackMessage.includes('Wybierz'),
-            }"
+            :class="{ success: !feedbackIsError }"
+            role="status"
+            aria-live="polite"
           >
             {{ feedbackMessage }}
           </p>
-        </div>
+        </aside>
 
         <div class="plan-main">
           <h3 class="plan-section-title">Plan zajęć</h3>
 
-          <div class="plan-legend">
+          <div class="plan-legend" aria-hidden="true">
             <span class="legend-item"><span class="legend-dot available-dot"></span> Dostępne</span>
             <span class="legend-item"><span class="legend-dot selected-dot"></span> Wybrane</span>
             <span class="legend-item"
@@ -556,16 +583,26 @@ function openChat(teacher) {
             <span class="legend-item"><span class="legend-dot busy-dot"></span> Zajęte</span>
           </div>
 
-          <LoadingBox v-if="timetableLoading" />
-          <p v-if="timetableError" class="timetable-error">{{ timetableError }}</p>
-          <div class="tt-grid-wrap">
-            <div class="tt-grid">
-              <div class="tt-corner"></div>
-              <div v-for="d in dayAbbr" :key="d" class="tt-day-header">{{ d }}</div>
+          <LoadingBox v-if="timetableLoading" label="Ładowanie planu zajęć" />
+          <p v-if="timetableError" class="timetable-error" role="alert">
+            {{ timetableError }}
+          </p>
+          <div v-if="!timetableLoading && !timetableData" class="empty-state">
+            <AppIcon name="event_busy" :size="40" />
+            <p>Ten korepetytor nie udostępnił jeszcze planu zajęć.</p>
+          </div>
+          <div v-else-if="!timetableLoading" class="tt-grid-wrap">
+            <div class="tt-grid" role="grid" aria-label="Tygodniowy plan zajęć korepetytora">
+              <div class="tt-corner" aria-hidden="true"></div>
+              <div v-for="d in dayAbbr" :key="d" class="tt-day-header" role="columnheader">
+                {{ d }}
+              </div>
               <template v-for="hour in gridHours" :key="hour">
-                <div class="tt-time-label">{{ String(hour).padStart(2, '0') }}:00</div>
+                <div class="tt-time-label" role="rowheader">
+                  {{ String(hour).padStart(2, '0') }}:00
+                </div>
                 <div
-                  v-for="(d, di) in dayKeys"
+                  v-for="d in dayKeys"
                   :key="`${d}-${hour}`"
                   class="tt-cell"
                   :class="{
@@ -574,7 +611,13 @@ function openChat(teacher) {
                     requested: isRequested(d, hour) && !isBusy(d, hour),
                     busy: isBusy(d, hour),
                   }"
+                  role="button"
+                  :tabindex="cellDisabled(d, hour) ? -1 : 0"
+                  :aria-disabled="cellDisabled(d, hour)"
+                  :aria-pressed="isSelected(d, hour)"
+                  :aria-label="cellLabel(d, hour)"
                   @click="toggleSlot(d, hour)"
+                  @keydown="onCellKeydown($event, d, hour)"
                 ></div>
               </template>
             </div>
@@ -582,7 +625,7 @@ function openChat(teacher) {
         </div>
       </div>
     </template>
-  </div>
+  </section>
 </template>
 
 <style scoped>
@@ -590,11 +633,10 @@ function openChat(teacher) {
   width: 100%;
   max-width: 1100px;
   background: var(--surface-strong);
-  border-radius: 16px;
+  border-radius: var(--radius);
   padding: 0;
   box-shadow: var(--shadow-soft);
   border: 1px solid var(--border);
-  font-family: Inter, system-ui, sans-serif;
   min-height: 0;
   max-height: calc(100vh - 180px);
   overflow: hidden;
@@ -603,19 +645,7 @@ function openChat(teacher) {
   margin: 0 auto;
 }
 
-.teacher-panel.compact {
-  max-height: 75vh;
-}
-
 .teacher-panel.plan-full {
-  max-height: none;
-  overflow: visible;
-}
-
-.teacher-panel.guest-state {
-  background: transparent;
-  border: none;
-  box-shadow: none;
   max-height: none;
   overflow: visible;
 }
@@ -623,26 +653,33 @@ function openChat(teacher) {
 .auth-required-card {
   width: min(100%, 520px);
   padding: 28px;
-  border-radius: 24px;
+  border-radius: var(--radius);
   background: var(--surface-strong);
   border: 1px solid var(--border);
   box-shadow: var(--shadow-soft);
   text-align: center;
-  box-sizing: border-box;
   margin: 24px auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.auth-required-card .material-symbols-rounded {
+  color: var(--accent-strong);
 }
 
 .auth-required-card h3 {
-  margin: 0 0 10px;
+  margin: 0;
   color: var(--text);
-  font-size: 22px;
+  font-size: 1.25rem;
 }
 
 .auth-required-card p {
-  margin: 0 0 18px;
-  color: var(--muted);
+  margin: 0 0 10px;
+  color: var(--text-muted);
   line-height: 1.6;
-  font-size: 15px;
+  font-size: 0.95rem;
 }
 
 .auth-actions {
@@ -652,59 +689,25 @@ function openChat(teacher) {
   flex-wrap: wrap;
 }
 
-.btn-primary,
-.btn-secondary {
-  border: none;
-  border-radius: 999px;
-  padding: 10px 16px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.btn-primary {
-  background: var(--accent-strong);
-  color: white;
-}
-
-.btn-secondary {
-  background: var(--surface-soft);
-  color: var(--text);
-  border: 1px solid var(--border);
-}
-
-.teacher-header h3 {
-  margin: 0;
-  font-size: 20px;
-  color: var(--text);
-}
-.teacher-header .sub {
-  margin: 6px 0 0;
-  color: var(--muted);
-  font-size: 13px;
-}
-
 .teacher-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 18px;
   border-bottom: 1px solid var(--border);
 }
 
+.teacher-header h2 {
+  margin: 0;
+  font-size: 1.25rem;
+  color: var(--text);
+}
+
 .teacher-card-list {
-  margin-top: 0;
   flex: 1;
   overflow-y: auto;
   padding: 14px;
-}
-
-.teacher-card-list::-webkit-scrollbar {
-  width: 10px;
-}
-.teacher-card-list::-webkit-scrollbar-thumb {
-  background: rgba(16, 32, 54, 0.2);
-  border-radius: 8px;
-}
-.teacher-card-list {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(16, 32, 54, 0.2) transparent;
 }
 
 .teacher-row {
@@ -712,8 +715,8 @@ function openChat(teacher) {
   align-items: center;
   gap: 12px;
   padding: 12px;
-  border-radius: 12px;
-  background: var(--surface-soft);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
   border: 1px solid var(--border);
   margin-bottom: 8px;
 }
@@ -722,8 +725,8 @@ function openChat(teacher) {
   width: 48px;
   height: 48px;
   border-radius: 50%;
-  background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
-  color: white;
+  background: var(--accent);
+  color: var(--accent-contrast);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -736,32 +739,27 @@ function openChat(teacher) {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  display: block;
 }
 
-.avatar span {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
+.meta {
+  min-width: 0;
 }
 
 .meta .name {
   font-weight: 700;
   color: var(--text);
   font-size: 1rem;
-  margin-bottom: 1px;
 }
 
 .meta .nickname-name {
   font-weight: 400;
-  color: var(--text);
+  color: var(--text-muted);
   font-size: 0.8rem;
 }
+
 .meta .details {
-  font-size: 13px;
-  color: var(--muted);
+  font-size: 0.82rem;
+  color: var(--text-muted);
   margin-top: 4px;
 }
 
@@ -769,61 +767,36 @@ function openChat(teacher) {
   margin-left: auto;
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
-.btn {
-  padding: 8px 12px;
-  border-radius: 8px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.btn.small {
-  font-size: 13px;
-}
-.btn.ghost {
-  background: transparent;
-  border: 1px solid var(--border);
-  color: var(--text);
-}
-.btn.ghost:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.btn.accent {
-  background: var(--accent-strong);
-  color: white;
-  border: none;
-}
-.btn.accent:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 8px rgba(79, 117, 199, 0.3);
+.actions .btn {
+  min-height: 40px;
+  padding: 7px 10px;
 }
 
-.empty-state {
-  color: var(--muted);
-  padding: 24px;
-  text-align: center;
+.remove-btn {
+  color: var(--danger);
 }
 
 .profile-header {
   padding: 12px 18px;
   border-bottom: 1px solid var(--border);
-  border-top: 1px solid var(--border);
 }
 
 .back-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
   background: transparent;
   border: none;
   color: var(--accent-strong);
   font-weight: 600;
-  font-size: 13px;
+  font-size: 0.9rem;
   cursor: pointer;
   padding: 6px 0;
-  transition: all 0.2s ease;
-}
-
-.back-button:hover {
-  color: var(--accent);
 }
 
 .profile-content {
@@ -836,12 +809,13 @@ function openChat(teacher) {
   flex: 1;
 }
 
-.profile-image {
+.profile-image,
+.plan-avatar {
   width: 120px;
   height: 120px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
-  color: white;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-contrast);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -851,11 +825,11 @@ function openChat(teacher) {
   flex-shrink: 0;
 }
 
-.profile-image img {
+.profile-image img,
+.plan-avatar img {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  display: block;
 }
 
 .image-placeholder {
@@ -872,28 +846,30 @@ function openChat(teacher) {
   align-items: center;
   gap: 10px;
   width: 100%;
-  max-width: 400px;
+  max-width: 440px;
 }
 
 .profile-name {
   margin: 0;
-  font-size: 20px;
+  font-size: 1.25rem;
   font-weight: 700;
   color: var(--text);
   text-align: center;
 }
 
-.profile-meta {
+.profile-meta,
+.plan-meta {
   margin: 0;
-  color: var(--muted);
-  font-size: 14px;
+  color: var(--text-muted);
+  font-size: 0.9rem;
   font-weight: 500;
 }
 
-.bio-section {
-  background: var(--surface-soft);
+.bio-section,
+.tags-section {
+  background: var(--surface-muted);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
   padding: 16px;
   width: 100%;
 }
@@ -902,24 +878,16 @@ function openChat(teacher) {
   margin: 0;
   line-height: 1.6;
   color: var(--text);
-  font-size: 14px;
-}
-
-.tags-section {
-  background: var(--surface-soft);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 16px;
-  width: 100%;
+  font-size: 0.9rem;
 }
 
 .tags-label {
-  font-size: 13px;
+  font-size: 0.82rem;
   font-weight: 600;
-  color: var(--muted);
+  color: var(--text-muted);
   margin-bottom: 8px;
   text-transform: uppercase;
-  letter-spacing: 0.4px;
+  letter-spacing: 0.04em;
 }
 
 .tags-grid {
@@ -929,48 +897,18 @@ function openChat(teacher) {
 }
 
 .tag {
-  display: inline-block;
   background: var(--accent-soft);
   color: var(--text);
   padding: 4px 10px;
-  border-radius: 16px;
+  border-radius: var(--radius-pill);
   font-size: 12px;
   font-weight: 600;
   border: 1px solid var(--border);
 }
 
-.remove-button {
-  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
-  color: white;
-  border: none;
-  padding: 10px 16px;
-  border-radius: 8px;
-  font-weight: 600;
-  font-size: 13px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  margin-top: 6px;
-}
-
-.remove-button:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 8px rgba(239, 68, 68, 0.2);
-}
-
-.remove-button:active {
-  transform: translateY(0);
-}
-
-.remove-button:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-  transform: none;
-  box-shadow: none;
-}
-
 .plan-layout {
   display: grid;
-  grid-template-columns: 240px 1fr;
+  grid-template-columns: minmax(200px, 240px) minmax(0, 1fr);
   gap: 24px;
   padding: 24px 32px;
 }
@@ -980,107 +918,58 @@ function openChat(teacher) {
   flex-direction: column;
   align-items: flex-start;
   gap: 10px;
-}
-
-.plan-avatar {
-  width: 120px;
-  height: 120px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
-  color: white;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 700;
-  font-size: 42px;
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.plan-avatar img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.plan-avatar span {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
+  min-width: 0;
 }
 
 .plan-name {
   margin: 0;
-  font-size: 20px;
+  font-size: 1.25rem;
   font-weight: 700;
   color: var(--text);
-}
-
-.plan-meta {
-  margin: 0;
-  color: var(--muted);
-  font-size: 14px;
-  font-weight: 500;
-  margin-top: 2px;
+  overflow-wrap: anywhere;
 }
 
 .plan-action-button {
-  background: linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 100%);
-  color: white;
-  border: none;
-  padding: 10px 20px;
-  border-radius: 8px;
-  font-weight: 600;
-  font-size: 14px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  margin-top: 6px;
   width: 100%;
-}
-
-.plan-action-button:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
+  margin-top: 6px;
 }
 
 .plan-feedback {
   margin: 8px 0 0;
   padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 500;
-  background: #fef2f2;
-  color: #b91c1c;
+  border-radius: var(--radius-xs);
+  font-size: 0.85rem;
+  font-weight: 600;
+  background: var(--danger-soft);
+  color: var(--danger);
   width: 100%;
-  box-sizing: border-box;
 }
 
 .plan-feedback.success {
-  background: #f0fdf4;
-  color: #15803d;
+  background: var(--success-soft);
+  color: var(--success);
 }
 
 .plan-main {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
 }
 
 .plan-section-title {
   margin: 0;
-  font-size: 18px;
+  font-size: 1.1rem;
   font-weight: 700;
   color: var(--text);
 }
 
 .plan-legend {
   display: flex;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--muted);
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
 }
 
 .legend-item {
@@ -1096,53 +985,46 @@ function openChat(teacher) {
   flex-shrink: 0;
 }
 
-.legend-dot.available-dot {
-  background: #4f75c7;
+.available-dot {
+  background: var(--accent);
 }
-
-.legend-dot.selected-dot {
-  background: #22c55e;
+.selected-dot {
+  background: var(--success);
 }
-
-.legend-dot.requested-dot {
-  background: #f59e0b;
+.requested-dot {
+  background: var(--warning);
 }
-
-.legend-dot.busy-dot {
-  background: #ef4444;
+.busy-dot {
+  background: var(--danger);
 }
 
 .tt-grid-wrap {
   width: 100%;
   border: 1px solid var(--border);
-  border-radius: 10px;
-  overflow: hidden;
+  border-radius: var(--radius-xs);
+  overflow: auto;
   background: var(--surface-strong);
+  max-height: 60vh;
 }
 
 .tt-grid {
   display: grid;
-  grid-template-columns: 44px repeat(7, minmax(0, 1fr));
-  grid-template-rows: 24px repeat(24, 22px);
+  grid-template-columns: 46px repeat(7, minmax(34px, 1fr));
+  grid-template-rows: 26px repeat(24, 26px);
   gap: 2px;
   padding: 4px;
-  background: var(--surface-soft);
-  width: 100%;
-}
-
-.tt-corner {
-  background: transparent;
+  background: var(--surface-muted);
+  min-width: 420px;
 }
 
 .tt-day-header {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
   color: var(--text);
   text-transform: uppercase;
-  letter-spacing: 0.03em;
   background: var(--surface-strong);
   border-radius: 3px;
   padding: 2px;
@@ -1152,9 +1034,9 @@ function openChat(teacher) {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 600;
-  color: var(--muted);
+  color: var(--text-muted);
   border-radius: 3px;
 }
 
@@ -1164,37 +1046,43 @@ function openChat(teacher) {
   border: 1px solid var(--border);
   min-width: 0;
   min-height: 0;
-  transition: background 0.08s;
+  transition: background var(--motion-fast) ease;
+}
+
+.tt-cell:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 1px;
+  box-shadow: var(--focus-ring);
 }
 
 .tt-cell.available {
-  background: #4f75c7;
+  background: var(--accent);
   border-color: var(--accent);
   cursor: pointer;
 }
 
 .tt-cell.selected {
-  background: #22c55e;
-  border-color: #22c55e;
+  background: var(--success);
+  border-color: var(--success);
   cursor: pointer;
 }
 
 .tt-cell.requested {
-  background: #f59e0b;
-  border-color: #f59e0b;
+  background: var(--warning);
+  border-color: var(--warning);
   cursor: not-allowed;
-  opacity: 0.7;
+  opacity: 0.75;
 }
 
 .tt-cell.busy {
-  background: #ef4444;
-  border-color: #ef4444;
+  background: var(--danger);
+  border-color: var(--danger);
   cursor: not-allowed;
-  opacity: 0.7;
+  opacity: 0.75;
 }
 
 .timetable-error {
-  color: #ef4444;
+  color: var(--danger);
   font-weight: 600;
   text-align: center;
 }
@@ -1207,7 +1095,10 @@ function openChat(teacher) {
   border-top-color: transparent;
   border-radius: 50%;
   animation: delSpin 0.6s linear infinite;
-  vertical-align: middle;
+}
+
+.spin {
+  animation: delSpin 0.9s linear infinite;
 }
 
 @keyframes delSpin {
@@ -1216,7 +1107,34 @@ function openChat(teacher) {
   }
 }
 
-.dziendobry {
-  width: 55px;
+@media (max-width: 900px) {
+  .teacher-row {
+    flex-wrap: wrap;
+  }
+
+  .actions {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+
+  .plan-layout {
+    grid-template-columns: 1fr;
+    padding: 18px;
+  }
+
+  .profile-content {
+    padding: 20px 18px;
+  }
+
+  .plan-avatar {
+    width: 88px;
+    height: 88px;
+    font-size: 32px;
+  }
+
+  .tt-grid {
+    grid-template-rows: 26px repeat(24, 24px);
+  }
 }
 </style>

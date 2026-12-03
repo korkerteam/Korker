@@ -6,6 +6,11 @@ import { notifyNewMessage } from '@/services/emailNotifications.js'
 
 const ATTACHMENT_BUCKET = 'profile_pictures'
 const DELETED_CONTENT = '[ Usunięto ]'
+const MAX_MESSAGE_LENGTH = 500
+const MAX_NOTIFICATIONS = 40
+const MAX_PROFILE_CACHE_ENTRIES = 200
+const MIN_SEARCH_LENGTH = 2
+const MAX_SEARCH_LENGTH = 80
 
 const conversations = ref([])
 const messages = ref([])
@@ -18,7 +23,10 @@ const lastIncomingMessage = ref(null)
 const notifications = ref([])
 const nextNotificationId = ref(1)
 
-let realtimeChannel = null
+let realtimeChannels = []
+let realtimeUserId = null
+let openConversationRequestId = 0
+let searchRequestId = 0
 
 const profileCache = new Map()
 const blockedIds = ref(new Set())
@@ -35,6 +43,7 @@ function getAttachmentUrl(path) {
 }
 
 function stringToColor(str) {
+  if (typeof document === 'undefined') return '#4f75c7'
   let hash = 0
   for (let i = 0; i < str.length; i++) {
     hash = str.charCodeAt(i) + ((hash << 5) - hash)
@@ -81,6 +90,7 @@ function makeContact(userId, profile) {
 }
 
 function updateConversationUnread(userId, unreadCount) {
+  if (!Array.isArray(conversations.value)) return
   const idx = conversations.value.findIndex((conversation) => conversation.userId === userId)
   if (idx < 0) return
 
@@ -89,7 +99,18 @@ function updateConversationUnread(userId, unreadCount) {
   conversations.value = arr
 }
 
+function setProfileCache(authId, value) {
+  if (!authId) return
+  if (profileCache.has(authId)) profileCache.delete(authId)
+  profileCache.set(authId, value)
+  while (profileCache.size > MAX_PROFILE_CACHE_ENTRIES) {
+    const oldest = profileCache.keys().next().value
+    profileCache.delete(oldest)
+  }
+}
+
 async function getProfileByAuthId(authId) {
+  if (!authId) return null
   if (profileCache.has(authId)) return profileCache.get(authId)
   const { data, error } = await supabase
     .from('users')
@@ -97,7 +118,7 @@ async function getProfileByAuthId(authId) {
     .eq('auth_id', authId)
     .maybeSingle()
   const result = error || !data ? null : data
-  profileCache.set(authId, result)
+  setProfileCache(authId, result)
   return result
 }
 
@@ -109,23 +130,58 @@ function isMessageBlocked(msg, myId) {
   const senderId = msg.sender_id
   if (senderId === myId) return false
 
-  const period = blockedPeriods.value.find((p) => p.blocked_id === senderId)
-  if (!period) return false
+  const periods = blockedPeriods.value.filter((p) => p.blocked_id === senderId)
+  if (!periods.length) return false
 
   const msgTime = new Date(msg.created_at).getTime()
-  const blockedAt = new Date(period.blocked_at).getTime()
-  if (msgTime < blockedAt) return false
+  if (!Number.isFinite(msgTime)) return false
 
-  if (period.unblocked_at) {
-    const unblockedAt = new Date(period.unblocked_at).getTime()
-    if (msgTime >= unblockedAt) return false
-  }
+  // A pair can have several block/unblock periods (re-block creates a new
+  // period). The message is hidden only when it falls inside any of them.
+  return periods.some((period) => {
+    const blockedAt = new Date(period.blocked_at).getTime()
+    if (!Number.isFinite(blockedAt) || msgTime < blockedAt) return false
 
-  return true
+    if (period.unblocked_at) {
+      const unblockedAt = new Date(period.unblocked_at).getTime()
+      if (Number.isFinite(unblockedAt) && msgTime >= unblockedAt) return false
+    }
+
+    return true
+  })
 }
 
 function filterMessages(msgs, myId) {
-  return msgs.filter((msg) => !isMessageBlocked(msg, myId))
+  return (Array.isArray(msgs) ? msgs : []).filter((msg) => !isMessageBlocked(msg, myId))
+}
+
+/**
+ * Surface message validation/transport failures to the UI without changing the
+ * boolean contract of the public actions. Listen for `korker-chat-error`.
+ */
+function reportMessageError(message, code = 'message_error') {
+  if (import.meta.env?.DEV) {
+    // Keep production consoles clean; the event below is the UI-facing channel.
+    console.warn('[chat]', code)
+  }
+  if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('korker-chat-error', { detail: { message, code } }))
+  }
+  return false
+}
+
+function sanitizeSearchQuery(query) {
+  if (typeof query !== 'string') return ''
+  return query
+    .trim()
+    .replace(/[^\p{L}\p{N}\s._-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .slice(0, MAX_SEARCH_LENGTH)
+    .trim()
+}
+
+function addRealtimeListener(channel, event, handler) {
+  channel.on('postgres_changes', event, handler)
 }
 
 export function useMessaging() {
@@ -133,10 +189,15 @@ export function useMessaging() {
 
   const activeConversation = computed(() => {
     if (!activeUserId.value) return null
-    const found = conversations.value.find((c) => c.userId === activeUserId.value)
+    const list = Array.isArray(conversations.value) ? conversations.value : []
+    const found = list.find((c) => c.userId === activeUserId.value)
     return found || currentContact.value
   })
 
+  /**
+   * Load the conversation list (latest message per peer).
+   * Failures leave the previous list intact; an empty result clears it.
+   */
   async function loadConversations() {
     if (!user.value) {
       conversations.value = []
@@ -150,11 +211,11 @@ export function useMessaging() {
       .order('created_at', { ascending: false })
 
     if (error) {
-      console.error('loadConversations error:', error)
+      console.warn('[chat] Could not load conversations:', error.code || error.name || 'error')
       return
     }
 
-    if (!data || data.length === 0) {
+    if (!Array.isArray(data) || data.length === 0) {
       conversations.value = []
       return
     }
@@ -162,6 +223,7 @@ export function useMessaging() {
     const groups = {}
     for (const msg of data) {
       const otherId = msg.sender_id === user.value.id ? msg.receiver_id : msg.sender_id
+      if (!otherId) continue
 
       const isFromBlocked = msg.sender_id !== user.value.id && isMessageBlocked(msg, user.value.id)
       if (isFromBlocked) continue
@@ -199,18 +261,34 @@ export function useMessaging() {
     conversations.value = enriched
   }
 
+  /**
+   * Open a conversation with another user.
+   *
+   * A monotonically increasing request id guards against the classic race:
+   * opening A then quickly B must never let A's slower response overwrite B.
+   * Only the latest request is allowed to update messages/loading/contact or
+   * mark messages as read.
+   */
   async function openConversation(otherUserId) {
-    if (!user.value) return
+    if (!user.value || !otherUserId) return
+    if (blockingMeIds.value.has(otherUserId)) {
+      messages.value = []
+      loadingMessages.value = false
+      return
+    }
 
+    const requestId = ++openConversationRequestId
     activeUserId.value = otherUserId
     loadingMessages.value = true
     messages.value = []
 
-    const found = conversations.value.find((c) => c.userId === otherUserId)
+    const list = Array.isArray(conversations.value) ? conversations.value : []
+    const found = list.find((c) => c.userId === otherUserId)
     if (found) {
       currentContact.value = found
     } else {
       const profile = await getProfileByAuthId(otherUserId)
+      if (requestId !== openConversationRequestId) return
       currentContact.value = makeContact(otherUserId, profile)
     }
 
@@ -223,33 +301,37 @@ export function useMessaging() {
       .or(filter)
       .order('created_at', { ascending: true })
 
+    if (requestId !== openConversationRequestId) return
+
     if (error) {
-      console.error('openConversation error:', error)
+      console.warn('[chat] Could not open conversation:', error.code || error.name || 'error')
       loadingMessages.value = false
       return
     }
 
-    messages.value = filterMessages(data || [], uid)
+    messages.value = filterMessages(data, uid)
     loadingMessages.value = false
 
     await markAsRead(otherUserId)
   }
 
   function closeConversation() {
+    openConversationRequestId += 1
     activeUserId.value = null
     messages.value = []
     currentContact.value = null
+    loadingMessages.value = false
   }
 
   async function uploadAttachments(files) {
-    if (!files || files.length === 0) return []
+    if (!files || files.length === 0 || !user.value) return []
     const uploaded = []
     for (const file of files) {
       const ext = file.name.split('.').pop()
       const path = `chat/${user.value.id}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`
       const { error } = await supabase.storage.from(ATTACHMENT_BUCKET).upload(path, file)
       if (error) {
-        console.error('uploadAttachment error:', error)
+        console.warn('[chat] Attachment upload failed:', error.code || error.name || 'error')
         continue
       }
       uploaded.push({
@@ -263,13 +345,18 @@ export function useMessaging() {
     return uploaded
   }
 
-  const MAX_MESSAGE_LENGTH = 500
-
   async function sendMessage(content, files) {
     if (!user.value || !activeUserId.value) return false
     if (!content?.trim() && (!files || files.length === 0)) return false
-    if (content && content.length > MAX_MESSAGE_LENGTH) return false
-    if (blockedIds.value.has(activeUserId.value)) return false
+    if (typeof content === 'string' && content.length > MAX_MESSAGE_LENGTH) {
+      return reportMessageError(
+        `Wiadomość może mieć maksymalnie ${MAX_MESSAGE_LENGTH} znaków`,
+        'message_too_long',
+      )
+    }
+    if (blockedIds.value.has(activeUserId.value)) {
+      return reportMessageError('Nie możesz pisać do zablokowanego użytkownika', 'user_blocked')
+    }
 
     const attachments = files?.length ? await uploadAttachments(files) : []
 
@@ -285,7 +372,7 @@ export function useMessaging() {
       .single()
 
     if (error) {
-      console.error('sendMessage error:', error)
+      console.warn('[chat] Could not send message:', error.code || error.name || 'error')
       return false
     }
 
@@ -322,8 +409,14 @@ export function useMessaging() {
   }
 
   async function editMessage(messageId, newContent) {
-    if (!user.value || !newContent.trim()) return false
-    if (newContent.length > MAX_MESSAGE_LENGTH) return false
+    if (!user.value || !messageId) return false
+    if (typeof newContent !== 'string' || !newContent.trim()) return false
+    if (newContent.length > MAX_MESSAGE_LENGTH) {
+      return reportMessageError(
+        `Wiadomość może mieć maksymalnie ${MAX_MESSAGE_LENGTH} znaków`,
+        'message_too_long',
+      )
+    }
 
     const { data, error } = await supabase
       .from('messages')
@@ -334,7 +427,7 @@ export function useMessaging() {
       .single()
 
     if (error || !data) {
-      console.error('editMessage error:', error || 'No rows updated (RLS?)')
+      console.warn('[chat] Could not edit message:', error?.code || 'no rows updated')
       return false
     }
 
@@ -357,7 +450,7 @@ export function useMessaging() {
   }
 
   async function deleteMessage(messageId) {
-    if (!user.value) return false
+    if (!user.value || !messageId) return false
 
     const { data, error } = await supabase
       .from('messages')
@@ -368,7 +461,7 @@ export function useMessaging() {
       .single()
 
     if (error || !data) {
-      console.error('deleteMessage error:', error || 'No rows updated (RLS?)')
+      console.warn('[chat] Could not delete message:', error?.code || 'no rows updated')
       return false
     }
 
@@ -404,7 +497,7 @@ export function useMessaging() {
   }
 
   async function deleteConversation(otherUserId) {
-    if (!user.value) return false
+    if (!user.value || !otherUserId) return false
 
     const { error } = await supabase
       .from('messages')
@@ -414,7 +507,7 @@ export function useMessaging() {
       )
 
     if (error) {
-      console.error('deleteConversation error:', error)
+      console.warn('[chat] Could not delete conversation:', error.code || error.name || 'error')
       return false
     }
 
@@ -437,7 +530,7 @@ export function useMessaging() {
   }
 
   async function markAsRead(otherUserId) {
-    if (!user.value) return
+    if (!user.value || !otherUserId) return
 
     await supabase
       .from('messages')
@@ -449,22 +542,34 @@ export function useMessaging() {
     updateConversationUnread(otherUserId, 0)
   }
 
+  /**
+   * Search users by nickname/name/surname.
+   * Input is sanitized (PostgREST `or` separator characters removed) and short
+   * queries are ignored to avoid unbounded/expensive scans. Stale responses are
+   * discarded with a request id.
+   */
   async function searchUsers(query) {
-    if (!query || !query.trim() || !user.value) {
+    const safeQuery = sanitizeSearchQuery(query)
+    if (!user.value || safeQuery.length < MIN_SEARCH_LENGTH) {
+      searchRequestId += 1
       searchResults.value = []
+      searchLoading.value = false
       return
     }
 
+    const requestId = ++searchRequestId
     searchLoading.value = true
     const { data, error } = await supabase
       .from('users')
       .select('auth_id, nickname, name, surname, profile_picture')
-      .or(`nickname.ilike.%${query}%,name.ilike.%${query}%,surname.ilike.%${query}%`)
+      .or(`nickname.ilike.%${safeQuery}%,name.ilike.%${safeQuery}%,surname.ilike.%${safeQuery}%`)
       .neq('auth_id', user.value.id)
       .limit(20)
 
+    if (requestId !== searchRequestId) return
+
     if (error) {
-      console.error('searchUsers error:', error)
+      console.warn('[chat] User search failed:', error.code || error.name || 'error')
       searchResults.value = []
       searchLoading.value = false
       return
@@ -483,7 +588,9 @@ export function useMessaging() {
   }
 
   function clearSearch() {
+    searchRequestId += 1
     searchResults.value = []
+    searchLoading.value = false
   }
 
   async function getSenderDisplayName(senderId) {
@@ -505,21 +612,27 @@ export function useMessaging() {
     const senderName = await getSenderDisplayName(senderId)
     const timestamp = 'Teraz'
 
-    notifications.value.unshift({
-      id: msg.id || nextNotificationId.value,
-      senderId,
-      message: preview,
-      sender: senderName,
-      time: timestamp,
-      isRead: false,
-    })
+    notifications.value = [
+      {
+        id: msg.id || nextNotificationId.value,
+        senderId,
+        message: preview,
+        sender: senderName,
+        time: timestamp,
+        isRead: false,
+      },
+      ...notifications.value,
+    ].slice(0, MAX_NOTIFICATIONS)
 
     if (!msg.id) {
       nextNotificationId.value += 1
     }
 
     if (user.value?.email) {
-      notifyNewMessage(user.value.email, senderName, preview)
+      // Fire-and-forget: email failures must never break the chat UI.
+      try {
+        notifyNewMessage(user.value.email, senderName, preview, senderId)?.catch?.(() => {})
+      } catch {}
     }
   }
 
@@ -535,12 +648,15 @@ export function useMessaging() {
   }
 
   function setupRealtime() {
-    if (realtimeChannel) return
+    if (!user.value) return
+    if (realtimeChannels.length > 0 && realtimeUserId === user.value.id) return
+    if (realtimeChannels.length > 0) teardownRealtime()
 
-    realtimeChannel = supabase.channel('messages-realtime')
+    const uid = user.value.id
+    realtimeUserId = uid
 
     async function handleIncomingMessage(msg) {
-      if (!user.value) return
+      if (!user.value || !msg) return
 
       const involvesMe = msg.sender_id === user.value.id || msg.receiver_id === user.value.id
       if (!involvesMe) return
@@ -603,7 +719,7 @@ export function useMessaging() {
     }
 
     function handleUpdatedMessage(msg) {
-      if (!user.value) return
+      if (!user.value || !msg) return
       const involvesMe = msg.sender_id === user.value.id || msg.receiver_id === user.value.id
       if (!involvesMe) return
 
@@ -648,26 +764,67 @@ export function useMessaging() {
       }
     }
 
-    realtimeChannel.on(
+    // PostgREST realtime accepts one filter per subscription. Subscribe twice
+    // (as sender and as receiver) so RLS and network traffic stay scoped to
+    // this user instead of broadcasting every message in the table.
+    const receiverChannel = supabase.channel(`messages-realtime:receiver:${uid}`).on(
       'postgres_changes',
-      { event: 'INSERT', schema: 'public', table: 'messages' },
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'messages',
+        filter: `receiver_id=eq.${uid}`,
+      },
       (payload) => handleIncomingMessage(payload.new),
     )
-
-    realtimeChannel.on(
-      'postgres_changes',
-      { event: 'UPDATE', schema: 'public', table: 'messages' },
+    addRealtimeListener(
+      receiverChannel,
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'messages',
+        filter: `receiver_id=eq.${uid}`,
+      },
       (payload) => handleUpdatedMessage(payload.new),
     )
 
-    realtimeChannel.subscribe()
+    const senderChannel = supabase.channel(`messages-realtime:sender:${uid}`).on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'messages',
+        filter: `sender_id=eq.${uid}`,
+      },
+      (payload) => handleIncomingMessage(payload.new),
+    )
+    addRealtimeListener(
+      senderChannel,
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'messages',
+        filter: `sender_id=eq.${uid}`,
+      },
+      (payload) => handleUpdatedMessage(payload.new),
+    )
+
+    realtimeChannels = [receiverChannel, senderChannel]
+    for (const channel of realtimeChannels) {
+      channel.subscribe((status) => {
+        if (status === 'CHANNEL_ERROR') {
+          console.warn('[chat] Realtime channel error; Supabase will retry')
+        }
+      })
+    }
   }
 
   function teardownRealtime() {
-    if (realtimeChannel) {
-      supabase.removeChannel(realtimeChannel)
-      realtimeChannel = null
+    for (const channel of realtimeChannels) {
+      supabase.removeChannel(channel)
     }
+    realtimeChannels = []
+    realtimeUserId = null
   }
 
   async function refreshBlockedIds() {
@@ -675,6 +832,7 @@ export function useMessaging() {
       blockedIds.value = new Set()
       blockingMeIds.value = new Set()
       blockedPeriods.value = []
+      profileCache.clear()
       return
     }
     try {
@@ -686,7 +844,9 @@ export function useMessaging() {
       blockedIds.value = new Set(b)
       blockingMeIds.value = new Set(bm)
       blockedPeriods.value = periods
-    } catch {}
+    } catch (error) {
+      console.warn('[chat] Could not refresh block list:', error?.code || error?.name || 'error')
+    }
   }
 
   function isBlockedByMe(userId) {
@@ -707,6 +867,7 @@ export function useMessaging() {
         blockedIds.value = new Set()
         blockingMeIds.value = new Set()
         blockedPeriods.value = []
+        profileCache.clear()
         teardownRealtime()
       }
     },

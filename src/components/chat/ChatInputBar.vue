@@ -1,5 +1,6 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onBeforeUnmount } from 'vue'
+import AppIcon from '@/components/AppIcon.vue'
 import { compressImage } from '@/utils/imageCompress.js'
 
 const props = defineProps({
@@ -9,11 +10,15 @@ const emit = defineEmits(['update:modelValue', 'send'])
 
 const MAX_MESSAGE_LENGTH = 500
 const MAX_FILE_SIZE = 5 * 1024 * 1024
+const MAX_FILES = 10
 const ACCEPT_TYPES = 'image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.csv,.zip,.rar,.7z'
 
 const fileInput = ref(null)
 const files = ref([])
 const sending = ref(false)
+const fileError = ref('')
+const previewUrls = new Map()
+let resetTimer = null
 
 const overLimit = computed(() => val.value.length > MAX_MESSAGE_LENGTH)
 const charsLeft = computed(() => MAX_MESSAGE_LENGTH - val.value.length)
@@ -46,28 +51,70 @@ function triggerFilePicker() {
   fileInput.value?.click()
 }
 
+function fileTooLarge(name) {
+  fileError.value = `Plik "${name}" przekracza limit ${formatSize(MAX_FILE_SIZE)}.`
+}
+
 async function addFile(f) {
-  if (files.value.length >= 10) return
-  if (f.type.startsWith('image/')) {
-    const compressed = await compressImage(f, { maxWidth: 1920, maxHeight: 1920, maxSizeMB: 5 })
-    if (compressed.size <= MAX_FILE_SIZE) {
-      files.value.push(compressed)
-      return
-    }
+  if (files.value.length >= MAX_FILES) {
+    fileError.value = `Możesz dołączyć maksymalnie ${MAX_FILES} plików.`
     return
   }
-  if (f.size > MAX_FILE_SIZE) return
+
+  if (f.type.startsWith('image/')) {
+    let compressed = null
+    try {
+      compressed = await compressImage(f, { maxWidth: 1920, maxHeight: 1920, maxSizeMB: 5 })
+    } catch {
+      fileError.value = `Nie udało się przetworzyć obrazu "${f.name}".`
+      return
+    }
+    if (!compressed || compressed.size > MAX_FILE_SIZE) {
+      fileTooLarge(f.name)
+      return
+    }
+    if (files.value.length >= MAX_FILES) {
+      fileError.value = `Możesz dołączyć maksymalnie ${MAX_FILES} plików.`
+      return
+    }
+    files.value.push(compressed)
+    fileError.value = ''
+    return
+  }
+
+  if (f.size > MAX_FILE_SIZE) {
+    fileTooLarge(f.name)
+    return
+  }
+
   files.value.push(f)
+  fileError.value = ''
 }
 
 function onFileChange(e) {
   const selected = Array.from(e.target.files || [])
+  fileError.value = ''
   for (const f of selected) addFile(f)
   e.target.value = ''
 }
 
+function revokePreview(file) {
+  const url = previewUrls.get(file)
+  if (url) {
+    URL.revokeObjectURL(url)
+    previewUrls.delete(file)
+  }
+}
+
+function revokeAllPreviews() {
+  for (const url of previewUrls.values()) URL.revokeObjectURL(url)
+  previewUrls.clear()
+}
+
 function removeFile(index) {
-  files.value.splice(index, 1)
+  const [removed] = files.value.splice(index, 1)
+  if (removed) revokePreview(removed)
+  fileError.value = ''
 }
 
 function formatSize(bytes) {
@@ -79,8 +126,19 @@ function formatSize(bytes) {
 function send() {
   if (sending.value) return
   if (!val.value.trim() && files.value.length === 0) return
+  if (overLimit.value) return
+
+  sending.value = true
   emit('send', val.value, [...files.value])
+
+  revokeAllPreviews()
   files.value = []
+  fileError.value = ''
+  if (resetTimer) clearTimeout(resetTimer)
+  resetTimer = setTimeout(() => {
+    sending.value = false
+    resetTimer = null
+  }, 700)
 }
 
 function isImage(file) {
@@ -88,37 +146,51 @@ function isImage(file) {
 }
 
 function getObjectUrl(file) {
-  return URL.createObjectURL(file)
+  if (!previewUrls.has(file)) {
+    previewUrls.set(file, URL.createObjectURL(file))
+  }
+  return previewUrls.get(file)
 }
+
+onBeforeUnmount(() => {
+  if (resetTimer) clearTimeout(resetTimer)
+  revokeAllPreviews()
+})
 </script>
 
 <template>
   <div class="input-area">
     <div v-if="files.length" class="file-chips">
       <div v-for="(f, i) in files" :key="i" class="file-chip">
-        <img v-if="isImage(f)" :src="getObjectUrl(f)" class="file-chip-thumb" />
-        <svg v-else class="file-chip-icon" width="16" height="16" viewBox="0 0 24 24" fill="none">
-          <path
-            d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zM6 20V4h7v5h5v11H6z"
-            fill="currentColor"
-          />
-        </svg>
+        <img v-if="isImage(f)" :src="getObjectUrl(f)" alt="" class="file-chip-thumb" />
+        <AppIcon v-else name="description" :size="18" class="file-chip-icon" />
         <span class="file-chip-name">{{ f.name }}</span>
         <span class="file-chip-size">{{ formatSize(f.size) }}</span>
-        <button class="file-chip-remove" @click="removeFile(i)">&times;</button>
+        <button
+          type="button"
+          class="file-chip-remove"
+          :aria-label="`Usuń plik ${f.name}`"
+          @click="removeFile(i)"
+        >
+          <AppIcon name="close" :size="18" />
+        </button>
       </div>
     </div>
-    <div v-if="overLimit" class="limit-warning">
+    <div v-if="fileError" class="limit-warning" role="status" aria-live="polite">
+      {{ fileError }}
+    </div>
+    <div v-if="overLimit" class="limit-warning" aria-live="polite">
       Wiadomość może mieć maksymalnie {{ MAX_MESSAGE_LENGTH }} znaków
     </div>
     <div class="input-row">
-      <button class="input-attach" @click="triggerFilePicker" title="Załącz plik">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-          <path
-            d="M16.5 6v11.5a4 4 0 01-4 4 4 4 0 01-4-4V5a2.5 2.5 0 015 0v10.5a1 1 0 01-2 0V6h-1.5v9.5a2.5 2.5 0 005 0V5a4 4 0 00-4-4 4 4 0 00-4 4v12.5a5.5 5.5 0 0011 0V6H16.5z"
-            fill="currentColor"
-          />
-        </svg>
+      <button
+        type="button"
+        class="input-attach"
+        aria-label="Załącz plik"
+        title="Załącz plik"
+        @click="triggerFilePicker"
+      >
+        <AppIcon name="attach_file" :size="20" />
       </button>
       <input
         ref="fileInput"
@@ -126,6 +198,7 @@ function getObjectUrl(file) {
         multiple
         :accept="ACCEPT_TYPES"
         class="file-input-hidden"
+        aria-label="Załącz plik"
         @change="onFileChange"
       />
       <div class="textarea-wrap">
@@ -133,6 +206,7 @@ function getObjectUrl(file) {
           v-model="val"
           class="input-textarea"
           :class="{ 'textarea-over': overLimit }"
+          aria-label="Treść wiadomości"
           placeholder="Napisz wiadomość..."
           rows="1"
           @keydown="onkey"
@@ -143,14 +217,14 @@ function getObjectUrl(file) {
         }}</span>
       </div>
       <button
+        type="button"
         class="input-send"
-        @click="send"
+        aria-label="Wyślij wiadomość"
         :disabled="(!val.trim() && !files.length) || sending || overLimit"
+        @click="send"
       >
-        <svg v-if="!sending" width="18" height="18" viewBox="0 0 24 24" fill="none">
-          <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" fill="currentColor" />
-        </svg>
-        <span v-else class="sending-spinner"></span>
+        <AppIcon v-if="!sending" name="send" :size="18" />
+        <span v-else class="sending-spinner" aria-hidden="true"></span>
       </button>
     </div>
   </div>
@@ -175,7 +249,7 @@ function getObjectUrl(file) {
   gap: 6px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-xs);
   padding: 6px 10px;
   font-size: 13px;
   max-width: 100%;
@@ -188,10 +262,7 @@ function getObjectUrl(file) {
   flex-shrink: 0;
 }
 .file-chip-icon {
-  width: 28px;
-  height: 28px;
-  padding: 4px;
-  color: #9ca3af;
+  color: var(--text-muted);
   flex-shrink: 0;
 }
 .file-chip-name {
@@ -202,28 +273,26 @@ function getObjectUrl(file) {
   color: var(--text);
 }
 .file-chip-size {
-  color: var(--muted);
+  color: var(--text-muted);
   flex-shrink: 0;
 }
 .file-chip-remove {
-  width: 18px;
-  height: 18px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   border: none;
-  background: var(--surface-soft);
-  color: var(--muted);
+  background: var(--surface-muted);
+  color: var(--text-muted);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 14px;
-  line-height: 1;
   flex-shrink: 0;
   padding: 0;
 }
 .file-chip-remove:hover {
-  background: #ef4444;
-  color: #fff;
+  background: var(--danger);
+  color: var(--accent-contrast);
 }
 .input-row {
   display: flex;
@@ -231,13 +300,13 @@ function getObjectUrl(file) {
   gap: 8px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 20px;
+  border-radius: var(--radius-md);
   padding: 4px 4px 4px 12px;
   box-shadow: var(--shadow-soft);
   transition: box-shadow 0.2s;
 }
 .input-row:focus-within {
-  box-shadow: 0 2px 12px rgba(79, 117, 199, 0.15);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .input-attach {
   width: 36px;
@@ -245,7 +314,7 @@ function getObjectUrl(file) {
   border-radius: 50%;
   border: none;
   background: transparent;
-  color: var(--muted);
+  color: var(--text-muted);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -254,15 +323,15 @@ function getObjectUrl(file) {
   transition: all 0.15s;
 }
 .input-attach:hover {
-  background: rgba(138, 180, 255, 0.16);
-  color: var(--accent);
+  background: var(--surface-hover);
+  color: var(--accent-strong);
 }
 .file-input-hidden {
   display: none;
 }
 .limit-warning {
   font-size: 12px;
-  color: #ef4444;
+  color: var(--danger);
   text-align: right;
   margin-bottom: 4px;
   font-weight: 500;
@@ -286,23 +355,28 @@ function getObjectUrl(file) {
   font-family: inherit;
   box-sizing: border-box;
 }
+.input-textarea:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
 .input-textarea::placeholder {
-  color: var(--muted);
+  color: var(--text-muted);
 }
 .input-textarea.textarea-over {
-  color: #ef4444;
+  color: var(--danger);
 }
 .char-count {
   position: absolute;
   bottom: 4px;
   right: 4px;
   font-size: 11px;
-  color: var(--muted);
+  color: var(--text-muted);
   pointer-events: none;
   line-height: 1;
 }
 .char-count-over {
-  color: #ef4444;
+  color: var(--danger);
   font-weight: 600;
 }
 .input-send {
@@ -310,8 +384,8 @@ function getObjectUrl(file) {
   height: 40px;
   border-radius: 50%;
   border: none;
-  background: var(--primary-color);
-  color: #fff;
+  background: var(--accent);
+  color: var(--accent-contrast);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -320,23 +394,23 @@ function getObjectUrl(file) {
   transition: all 0.2s;
 }
 .input-send:hover {
-  background: #3d62ad;
+  background: var(--primary-hover);
   transform: scale(1.05);
 }
 .input-send:active {
   transform: scale(0.92);
 }
 .input-send:disabled {
-  background: var(--border);
-  color: var(--muted);
+  background: var(--surface-muted);
+  color: var(--text-muted);
   cursor: default;
   transform: none;
 }
 .sending-spinner {
   width: 16px;
   height: 16px;
-  border: 2px solid transparent;
-  border-top-color: #fff;
+  border: 2px solid color-mix(in srgb, var(--accent-strong) 30%, transparent);
+  border-top-color: var(--accent-strong);
   border-radius: 50%;
   animation: spin 0.6s linear infinite;
 }

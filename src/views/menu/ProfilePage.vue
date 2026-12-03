@@ -1,6 +1,6 @@
 ﻿<script setup>
-import { reactive, ref, watch, computed, onMounted } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { reactive, ref, watch, computed, onMounted, onUnmounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { upsertProfile, deleteProfile } from '@/services/profileService.js'
 import { supabase } from '@/lib/supabase.js'
 import { useAuth } from '@/composables/useAuth.js'
@@ -10,8 +10,8 @@ import { useCityCache } from '@/composables/useCityCache.js'
 import LoadingBox from '@/components/LoadingBox.vue'
 import AvailabilityGrid from '@/components/AvailabilityGrid.vue'
 import CityMap from '@/components/CityMap.vue'
+import AppIcon from '@/components/AppIcon.vue'
 
-const route = useRoute()
 const router = useRouter()
 const { user, profileData, profileLoading, setProfileName, clearNeedsProfile, signOut } = useAuth()
 const profile = reactive({
@@ -178,13 +178,26 @@ watch(
   { immediate: true },
 )
 
-async function triggerAutoSave() {
-  if (saving.value || autoSaving.value) return
+let autoSaveTimer = null
+let autoSaveQueued = false
+let avatarPreviewUrl = ''
+let offerPreviewUrl = ''
+
+function triggerAutoSave() {
+  clearTimeout(autoSaveTimer)
+  autoSaveTimer = setTimeout(runAutoSave, 500)
+}
+
+async function runAutoSave() {
+  if (saving.value || autoSaving.value) {
+    autoSaveQueued = true
+    return
+  }
   if (!draft.accountType) return
   if (draft.accountType === 'tutor' && tutorOffers.value.length === 0) return
 
-  Object.assign(profile, draft)
   autoSaving.value = true
+  Object.assign(profile, draft)
   try {
     let tutorPost = null
     if (draft.accountType === 'tutor') {
@@ -216,9 +229,18 @@ async function triggerAutoSave() {
     }
   } catch (err) {
     console.error('Auto-save failed:', err)
+    saveError.value = 'Nie udało się zapisać zmian automatycznie. Użyj przycisku Zapisz.'
   } finally {
     autoSaving.value = false
+    if (autoSaveQueued) {
+      autoSaveQueued = false
+      triggerAutoSave()
+    }
   }
+}
+
+function revokePreviewUrl(url) {
+  if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
 }
 
 async function saveProfile() {
@@ -233,6 +255,9 @@ async function saveProfile() {
     saveError.value = 'Dodaj przynajmniej jedną ofertę korepetytorską'
     return
   }
+
+  draft.nickname = (draft.nickname || '').trim()
+  draft.name = (draft.name || '').trim()
 
   if (draft.nickname.length > LIMITS.nickname) {
     saveError.value = `Pseudonim może mieć maksymalnie ${LIMITS.nickname} znaków`
@@ -262,13 +287,17 @@ async function saveProfile() {
         saving.value = false
         return
       }
-      const path = `${Date.now()}-${file.name}`
+      const extension = (file.name.split('.').pop() || 'jpg')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '')
+      const path = `${Date.now()}-${crypto.randomUUID()}.${extension}`
       const { error: uploadError } = await supabase.storage
         .from('profile_pictures')
         .upload(path, file)
 
       if (uploadError) {
         console.error('Failed to upload avatar:', uploadError)
+        saveError.value = 'Nie udało się wysłać zdjęcia profilowego.'
         saving.value = false
         return
       }
@@ -278,6 +307,8 @@ async function saveProfile() {
       profile.profile_picture = urlData.publicUrl
       draft.profile_picture = urlData.publicUrl
       pendingAvatarFile.value = null
+      revokePreviewUrl(avatarPreviewUrl)
+      avatarPreviewUrl = ''
     }
 
     Object.assign(profile, draft)
@@ -336,7 +367,7 @@ async function deleteAccount() {
     router.push('/')
   } catch (err) {
     console.error('Delete account failed:', err)
-    alert('Nie udało się usunąć konta: ' + (err?.message || 'Błąd nieznany'))
+    saveError.value = 'Nie udało się usunąć konta: ' + (err?.message || 'błąd nieznany')
   } finally {
     deleting.value = false
     showDeleteConfirm.value = false
@@ -353,7 +384,8 @@ function cancelDelete() {
 
 function cancelEdit() {
   if (pendingAvatarFile.value) {
-    URL.revokeObjectURL(profile.profile_picture)
+    revokePreviewUrl(avatarPreviewUrl)
+    avatarPreviewUrl = ''
     pendingAvatarFile.value = null
   }
   profile.profile_picture = originalProfilePicture
@@ -384,13 +416,21 @@ function triggerAvatarUpload() {
 
 async function pickAndCompressAvatar(file) {
   if (!file) return
-  if (file.type.startsWith('image/')) {
-    file = await compressImage(file, { maxWidth: 128, maxHeight: 128, maxSizeMB: 3 })
+  if (!file.type.startsWith('image/')) {
+    saveError.value = 'Wybierz plik graficzny.'
+    return
   }
-  if (file.size > 3 * 1024 * 1024) return
+  file = await compressImage(file, { maxWidth: 128, maxHeight: 128, maxSizeMB: 3 })
+  if (!file) return
+  if (file.size > 3 * 1024 * 1024) {
+    saveError.value = 'Zdjęcie profilowe może mieć maksymalnie 3 MB.'
+    return
+  }
+  revokePreviewUrl(avatarPreviewUrl)
   pendingAvatarFile.value = file
-  profile.profile_picture = URL.createObjectURL(file)
-  draft.profile_picture = profile.profile_picture
+  avatarPreviewUrl = URL.createObjectURL(file)
+  profile.profile_picture = avatarPreviewUrl
+  draft.profile_picture = avatarPreviewUrl
 }
 
 function onAvatarChange(event) {
@@ -603,7 +643,8 @@ function openEditOffer(index) {
 function closeOfferEditor() {
   showOfferEditor.value = false
   if (pendingOfferPhotoFile.value) {
-    URL.revokeObjectURL(offerDraft.lessonPhoto)
+    revokePreviewUrl(offerPreviewUrl)
+    offerPreviewUrl = ''
     pendingOfferPhotoFile.value = null
   }
 }
@@ -666,13 +707,17 @@ async function saveOffer() {
         offerSaving.value = false
         return
       }
-      const path = `lesson-${Date.now()}-${file.name}`
+      const extension = (file.name.split('.').pop() || 'jpg')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '')
+      const path = `lesson-${Date.now()}-${crypto.randomUUID()}.${extension}`
       const { error: uploadError } = await supabase.storage
         .from('profile_pictures')
         .upload(path, file)
 
       if (uploadError) {
         console.error('Failed to upload lesson photo:', uploadError)
+        offerSaveError.value = 'Nie udało się wysłać zdjęcia oferty.'
         offerSaving.value = false
         return
       }
@@ -680,6 +725,8 @@ async function saveOffer() {
       const { data: urlData } = supabase.storage.from('profile_pictures').getPublicUrl(path)
       offerDraft.lessonPhoto = urlData.publicUrl
       pendingOfferPhotoFile.value = null
+      revokePreviewUrl(offerPreviewUrl)
+      offerPreviewUrl = ''
     }
 
     const offer = {
@@ -738,13 +785,32 @@ function onOfferPhotoChange(event) {
 
 async function pickAndCompressOfferPhoto(file) {
   if (!file) return
-  if (file.type.startsWith('image/')) {
-    file = await compressImage(file, { maxWidth: 1200, maxHeight: 1200, maxSizeMB: 5 })
+  if (!file.type.startsWith('image/')) {
+    offerSaveError.value = 'Wybierz plik graficzny.'
+    return
   }
-  if (file.size > 5 * 1024 * 1024) return
+  file = await compressImage(file, { maxWidth: 1200, maxHeight: 1200, maxSizeMB: 5 })
+  if (!file) return
+  if (file.size > 5 * 1024 * 1024) {
+    offerSaveError.value = 'Zdjęcie oferty może mieć maksymalnie 5 MB.'
+    return
+  }
+  revokePreviewUrl(offerPreviewUrl)
   pendingOfferPhotoFile.value = file
-  offerDraft.lessonPhoto = URL.createObjectURL(file)
+  offerPreviewUrl = URL.createObjectURL(file)
+  offerDraft.lessonPhoto = offerPreviewUrl
 }
+
+onUnmounted(() => {
+  clearTimeout(autoSaveTimer)
+  clearTimeout(cityFilterTimer)
+  clearTimeout(citySuggestTimer)
+  clearTimeout(offerCityFilterTimer)
+  clearTimeout(offerCitySuggestTimer)
+  clearTimeout(clearCityTimer)
+  revokePreviewUrl(avatarPreviewUrl)
+  revokePreviewUrl(offerPreviewUrl)
+})
 </script>
 
 <template>
@@ -752,14 +818,28 @@ async function pickAndCompressOfferPhoto(file) {
     <LoadingBox v-if="loading" />
     <template v-else>
       <div class="header">
-        <div class="avatar-wrapper avatar-editable" @click="triggerAvatarUpload()">
-          <img v-if="profile.profile_picture" :src="profile.profile_picture" class="avatar" />
+        <div
+          class="avatar-wrapper avatar-editable"
+          role="button"
+          tabindex="0"
+          aria-label="Zmień zdjęcie profilowe"
+          @click="triggerAvatarUpload()"
+          @keydown.enter.prevent="triggerAvatarUpload()"
+          @keydown.space.prevent="triggerAvatarUpload()"
+        >
+          <img
+            v-if="profile.profile_picture"
+            :src="profile.profile_picture"
+            class="avatar"
+            alt=""
+          />
           <span v-else class="avatar avatar-letter">{{
             profile.nickname?.charAt(0)?.toUpperCase() ||
             profile.name?.charAt(0)?.toUpperCase() ||
             '?'
           }}</span>
-          <div class="avatar-overlay">
+          <div class="avatar-overlay" aria-hidden="true">
+            <AppIcon name="photo_camera" :size="22" />
             <span class="change-prof-pic">Zmień</span>
           </div>
         </div>
@@ -768,6 +848,7 @@ async function pickAndCompressOfferPhoto(file) {
           type="file"
           accept="image/*"
           class="avatar-input"
+          aria-label="Wybierz zdjęcie profilowe"
           @change="onAvatarChange"
         />
         <label class="field-row name-input-label">
@@ -803,7 +884,15 @@ async function pickAndCompressOfferPhoto(file) {
         </label>
         <label class="field-row">
           <span class="field-label">Wiek</span>
-          <input v-model="draft.age" type="number" placeholder="25" />
+          <input
+            v-model="draft.age"
+            type="number"
+            inputmode="numeric"
+            min="1"
+            max="100"
+            step="1"
+            placeholder="25"
+          />
         </label>
         <template v-if="draft.accountType === 'tutor'">
           <div class="tutor-offers-section">
@@ -854,14 +943,21 @@ async function pickAndCompressOfferPhoto(file) {
               class="btn btn-secondary add-offer-btn"
               @click="openNewOffer"
             >
-              + Dodaj ofertę ({{ tutorOffers.length }}/5)
+              <AppIcon name="add" :size="18" />
+              Dodaj ofertę ({{ tutorOffers.length }}/5)
             </button>
 
             <div v-if="confirmingDeleteOfferIndex !== null" class="delete-offer-confirm">
+              <AppIcon name="warning" :size="22" />
               <span class="delete-confirm-text">Czy na pewno chcesz usunąć tę ofertę?</span>
               <div class="delete-confirm-actions">
-                <button class="btn btn-danger btn-sm" @click="executeDeleteOffer">Tak, usuń</button>
-                <button class="btn btn-secondary btn-sm" @click="cancelDeleteOffer">Anuluj</button>
+                <button class="btn btn-danger btn-sm" type="button" @click="executeDeleteOffer">
+                  <AppIcon name="delete" :size="18" />
+                  Tak, usuń
+                </button>
+                <button class="btn btn-secondary btn-sm" type="button" @click="cancelDeleteOffer">
+                  Anuluj
+                </button>
               </div>
             </div>
           </div>
@@ -874,12 +970,23 @@ async function pickAndCompressOfferPhoto(file) {
               type="text"
               placeholder="Wyszukaj miasto"
               autocomplete="off"
+              aria-label="Miasto"
               @focus="showCitySuggestionsStudent = true"
               @blur="showCitySuggestionsStudent = false"
             />
+            <button
+              v-if="citySearchInput"
+              type="button"
+              class="city-clear"
+              aria-label="Wyczyść miasto"
+              @click="citySearchInput = ''"
+            >
+              <AppIcon name="close" :size="16" />
+            </button>
             <ul
-              v-if="showCitySuggestionsStudent && citySuggestions.length"
+              v-if="showCitySuggestionsStudent"
               class="city-suggestions"
+              aria-label="Podpowiedzi miast"
             >
               <li
                 v-for="city in citySuggestions"
@@ -888,9 +995,11 @@ async function pickAndCompressOfferPhoto(file) {
               >
                 {{ formatCityProvince(city) }}
               </li>
+              <li v-if="!citySuggestions.length" class="city-no-results">Brak wyników</li>
             </ul>
           </div>
           <button type="button" class="city-map-toggle" @click="toggleCityMapStudent">
+            <AppIcon name="location_on" :size="16" />
             {{ showCityMapStudent ? 'Ukryj mapę' : 'Wybierz z mapy' }}
           </button>
           <CityMap
@@ -924,18 +1033,37 @@ async function pickAndCompressOfferPhoto(file) {
         <div class="actions">
           <span v-if="autoSaving" class="save-indicator">Zapisywanie…</span>
           <button class="btn btn-primary" :disabled="saving" @click="saveProfile">
-            <span v-if="saving" class="btn-spinner"></span>
+            <span v-if="saving" class="btn-spinner" aria-hidden="true"></span>
             {{ saving ? 'Zapisywanie...' : 'Zapisz' }}
           </button>
           <button class="btn btn-secondary" :disabled="saving" @click="cancelEdit">Anuluj</button>
         </div>
       </div>
 
-      <div v-if="showOfferEditor" class="offer-editor-overlay" @click.self="closeOfferEditor">
-        <div class="offer-editor-modal">
+      <div
+        v-if="showOfferEditor"
+        class="offer-editor-overlay"
+        @click.self="closeOfferEditor"
+        @keydown.esc="closeOfferEditor"
+      >
+        <div
+          class="offer-editor-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="offer-editor-title"
+        >
           <div class="offer-editor-header">
-            <h3>{{ editingOfferIndex === -1 ? 'Nowa oferta' : 'Edytuj ofertę' }}</h3>
-            <button type="button" class="detail-close" @click="closeOfferEditor">×</button>
+            <h3 id="offer-editor-title">
+              {{ editingOfferIndex === -1 ? 'Nowa oferta' : 'Edytuj ofertę' }}
+            </h3>
+            <button
+              type="button"
+              class="detail-close"
+              aria-label="Zamknij edytor oferty"
+              @click="closeOfferEditor"
+            >
+              <AppIcon name="close" :size="20" />
+            </button>
           </div>
           <div class="offer-editor-body">
             <label class="field-row">
@@ -947,6 +1075,7 @@ async function pickAndCompressOfferPhoto(file) {
                   type="button"
                   class="subject-option"
                   :class="{ selected: offerDraft.lessonSubject === subject }"
+                  :aria-pressed="offerDraft.lessonSubject === subject"
                   @click="offerDraft.lessonSubject = subject"
                 >
                   {{ subject }}
@@ -980,6 +1109,7 @@ async function pickAndCompressOfferPhoto(file) {
                   type="button"
                   class="format-option"
                   :class="{ selected: offerDraft.teachingFormats.includes(fmt) }"
+                  :aria-pressed="offerDraft.teachingFormats.includes(fmt)"
                   @click="toggleOfferFormat(fmt)"
                 >
                   {{ fmt }}
@@ -995,12 +1125,23 @@ async function pickAndCompressOfferPhoto(file) {
                     type="text"
                     placeholder="Wyszukaj miasto"
                     autocomplete="off"
+                    aria-label="Miasto oferty"
                     @focus="showCitySuggestions = true"
                     @blur="showCitySuggestions = false"
                   />
+                  <button
+                    v-if="offerCitySearchInput"
+                    type="button"
+                    class="city-clear"
+                    aria-label="Wyczyść miasto oferty"
+                    @click="offerCitySearchInput = ''"
+                  >
+                    <AppIcon name="close" :size="16" />
+                  </button>
                   <ul
-                    v-if="showCitySuggestions && offerCitySuggestions.length"
+                    v-if="showCitySuggestions"
                     class="city-suggestions"
+                    aria-label="Podpowiedzi miast"
                   >
                     <li
                       v-for="city in offerCitySuggestions"
@@ -1009,9 +1150,13 @@ async function pickAndCompressOfferPhoto(file) {
                     >
                       {{ formatCityProvince(city) }}
                     </li>
+                    <li v-if="!offerCitySuggestions.length" class="city-no-results">
+                      Brak wyników
+                    </li>
                   </ul>
                 </div>
                 <button type="button" class="city-map-toggle" @click="toggleCityMap">
+                  <AppIcon name="location_on" :size="16" />
                   {{ showCityMap ? 'Ukryj mapę' : 'Wybierz z mapy' }}
                 </button>
                 <CityMap
@@ -1105,9 +1250,14 @@ async function pickAndCompressOfferPhoto(file) {
             <div v-if="offerSaveError" class="error-box">{{ offerSaveError }}</div>
           </div>
           <div class="offer-editor-footer">
-            <button class="btn btn-primary" :disabled="offerSaving" @click="saveOffer">
-              <span v-if="offerSaving" class="btn-spinner"></span>
-              {{ offerSaving ? 'Zapisywanie...' : 'Zapisz ofertę' }}
+            <button
+              class="btn btn-primary"
+              type="button"
+              :disabled="offerSaving"
+              @click="saveOffer"
+            >
+              <span v-if="offerSaving" class="btn-spinner" aria-hidden="true"></span>
+              {{ offerSaving ? 'Zapisywanie…' : 'Zapisz ofertę' }}
             </button>
             <button class="btn btn-secondary" :disabled="offerSaving" @click="closeOfferEditor">
               Anuluj
@@ -1116,19 +1266,41 @@ async function pickAndCompressOfferPhoto(file) {
         </div>
       </div>
 
-      <div v-if="showDeleteConfirm" class="delete-confirm-backdrop" @click.self="cancelDelete">
-        <div class="delete-confirm-card">
-          <h3 class="delete-confirm-title">Usuń konto</h3>
+      <div
+        v-if="showDeleteConfirm"
+        class="delete-confirm-backdrop"
+        @click.self="cancelDelete"
+        @keydown.esc="cancelDelete"
+      >
+        <div
+          class="delete-confirm-card"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="delete-account-title"
+        >
+          <AppIcon name="delete_forever" :size="34" class="delete-icon" />
+          <h3 id="delete-account-title" class="delete-confirm-title">Usuń konto</h3>
           <p class="delete-confirm-text">
             Czy na pewno chcesz usunąć swoje konto? Tej operacji nie można cofnąć.
           </p>
+          <div v-if="saveError" class="error-box">{{ saveError }}</div>
           <div class="delete-confirm-actions">
-            <button class="btn btn-secondary" :disabled="deleting" @click="cancelDelete">
+            <button
+              class="btn btn-secondary"
+              type="button"
+              :disabled="deleting"
+              @click="cancelDelete"
+            >
               Anuluj
             </button>
-            <button class="btn btn-danger" :disabled="deleting" @click="deleteAccount">
-              <span v-if="deleting" class="btn-spinner"></span>
-              {{ deleting ? 'Usuwanie...' : 'Tak, usuń konto' }}
+            <button
+              class="btn btn-danger"
+              type="button"
+              :disabled="deleting"
+              @click="deleteAccount"
+            >
+              <span v-if="deleting" class="btn-spinner" aria-hidden="true"></span>
+              {{ deleting ? 'Usuwanie…' : 'Tak, usuń konto' }}
             </button>
           </div>
         </div>
@@ -1231,7 +1403,7 @@ async function pickAndCompressOfferPhoto(file) {
   border-radius: 8px;
   font-size: 15px;
   font-family: inherit;
-  outline: none;
+  outline-offset: 2px;
   transition: border-color 0.2s;
   background: var(--surface);
   color: var(--text);
@@ -1279,7 +1451,7 @@ async function pickAndCompressOfferPhoto(file) {
   border-radius: 8px;
   font-size: 14px;
   font-family: inherit;
-  outline: none;
+  outline-offset: 2px;
   background: var(--surface);
   color: var(--text);
   box-sizing: border-box;
@@ -1305,12 +1477,12 @@ async function pickAndCompressOfferPhoto(file) {
   line-height: 1;
 }
 .desc-char-count.char-count-over {
-  color: #ef4444;
+  color: var(--danger);
   font-weight: 600;
 }
 .field-warning {
   font-size: 12px;
-  color: #ef4444;
+  color: var(--danger);
   font-weight: 500;
 }
 
@@ -1386,42 +1558,43 @@ async function pickAndCompressOfferPhoto(file) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 1.5px solid #d1d5db;
-  border-radius: 999px;
-  background: #f8fafc;
-  color: #102036;
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  color: var(--text);
   padding: 10px 12px;
+  min-height: 44px;
   cursor: pointer;
   font-size: 13px;
   font-weight: 600;
-  transition: background 0.2s ease;
-  outline: none;
-  pointer-events: auto;
+  transition: background var(--motion-fast) ease;
   width: auto;
   min-width: 0;
 }
 
 .format-option.selected {
-  background: #eef2ff;
+  background: var(--accent-soft);
   border-color: var(--accent);
-  color: #1f2937;
+  color: var(--accent-strong);
 }
 
-.format-option.hover {
-  background: #e2e8f0;
+.format-option:hover {
+  background: var(--surface-hover);
 }
 
 .format-option:focus-visible {
-  box-shadow: 0 0 0 2px rgba(79, 117, 199, 0.4);
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
 }
 
-.format-option.selected.hover {
-  background: #3d64b0;
-  border-color: #3d64b0;
+.format-option.selected:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
 }
 
 .req {
-  color: #dc2626;
+  color: var(--danger);
   margin-left: 2px;
 }
 .optional {
@@ -1543,12 +1716,12 @@ async function pickAndCompressOfferPhoto(file) {
 }
 
 .btn-danger {
-  background: #dc2626;
+  background: var(--danger);
   color: #ffffff;
 }
 
 .btn-danger:hover {
-  background: #b91c1c;
+  filter: brightness(0.92);
 }
 
 .btn-sm {
@@ -1557,13 +1730,13 @@ async function pickAndCompressOfferPhoto(file) {
 }
 
 .error-box {
-  background: #fef2f2;
-  border: 1px solid #fca5a5;
-  border-radius: 8px;
+  background: var(--danger-soft);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-xs);
   padding: 10px 14px;
   font-size: 13px;
   font-weight: 500;
-  color: #991b1b;
+  color: var(--danger);
   text-align: center;
 }
 
@@ -1673,9 +1846,10 @@ async function pickAndCompressOfferPhoto(file) {
   align-items: center;
   gap: 10px;
   padding: 16px;
-  border: 1px solid #fca5a5;
-  border-radius: 12px;
-  background: #fef2f2;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .offer-editor-overlay {
@@ -1759,7 +1933,7 @@ async function pickAndCompressOfferPhoto(file) {
   border-radius: 8px;
   font-size: 14px;
   font-family: inherit;
-  outline: none;
+  outline-offset: 2px;
   background: var(--surface);
   color: var(--text);
   box-sizing: border-box;
@@ -1837,27 +2011,61 @@ async function pickAndCompressOfferPhoto(file) {
   color: var(--muted);
   white-space: nowrap;
 }
-</style>
 
-<style>
-:root[data-theme='dark'] .city-map .leaflet-tile-pane {
-  filter: invert(0.9) hue-rotate(180deg);
+.city-search-wrapper {
+  position: relative;
 }
 
-:root[data-theme='dark'] .city-map .leaflet-control-attribution {
-  background: rgba(0, 0, 0, 0.7) !important;
-  color: #ccc !important;
+.city-clear {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
 }
 
-:root[data-theme='dark'] .city-map .leaflet-control-attribution a {
-  color: #8ab !important;
+.city-clear:hover {
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
-:root[data-theme='dark'] .city-map {
-  border-color: var(--border);
+.city-search-wrapper input {
+  padding-right: 40px;
 }
 
-:root[data-theme='dark'] .city-map .leaflet-container {
-  background: #1a1a2e;
+.city-no-results {
+  color: var(--text-muted);
+  font-style: italic;
+  cursor: default;
+}
+
+.delete-icon {
+  color: var(--danger);
+}
+
+.btn-spinner {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: spin 0.6s linear infinite;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+.btn-primary .btn-spinner,
+.btn-danger .btn-spinner {
+  border-color: rgba(255, 255, 255, 0.35);
+  border-top-color: #ffffff;
 }
 </style>

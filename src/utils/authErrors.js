@@ -1,3 +1,5 @@
+const FALLBACK_MESSAGE = 'Wystąpił błąd. Spróbuj ponownie później.'
+
 const codeMap = {
   invalid_credentials: 'Nieprawidłowy adres email lub hasło',
   email_not_confirmed: 'Adres email nie został potwierdzony',
@@ -38,6 +40,26 @@ const codeMap = {
   validation_failed: 'Wprowadzone dane są nieprawidłowe.',
   bad_json: 'Nieprawidłowe dane żądania.',
   unexpected_failure: 'Wystąpił nieoczekiwany błąd.',
+
+  // Errors raised by the app's own services.
+  nickname_taken: 'Ten pseudonim jest już zajęty',
+  nickname_invalid: 'Pseudonim jest nieprawidłowy',
+  age_invalid: 'Wiek jest nieprawidłowy',
+  gender_invalid: 'Wybierz prawidłową płeć',
+  account_type_invalid: 'Wybierz prawidłowy typ konta',
+  picture_invalid: 'Adres zdjęcia profilowego jest nieprawidłowy',
+  offer_invalid: 'Oferta korepetytorska jest nieprawidłowa',
+  profile_validation: 'Wprowadzone dane profilu są nieprawidłowe.',
+}
+
+const statusMap = {
+  401: 'Nieprawidłowe dane logowania.',
+  403: 'Brak uprawnień do tej operacji.',
+  404: 'Nie znaleziono wskazanego zasobu.',
+  408: 'Przekroczono czas oczekiwania.',
+  409: 'Operacja jest już w toku lub dane już istnieją.',
+  422: 'Wprowadzone dane są nieprawidłowe.',
+  429: 'Zbyt wiele prób. Spróbuj ponownie później.',
 }
 
 const messageMap = {
@@ -124,26 +146,50 @@ const partialRules = [
   },
 ]
 
+// User-facing messages produced by our own (Polish) validation/services are
+// safe to pass through; raw English/technical messages are never returned.
+const POLISH_CHARS_RE = /[ąćęłńóśźż]/i
+const POLISH_PREFIX_RE =
+  /^(Podaj|Hasło|Pseudonim|Imię|Nazwisko|Miasto|Wiek|Wybierz|Ocena|Konto|Musisz|Nie\s|Możesz|Ten\s|Ta\s|Adres|Sesja|Wystąpił|Przekroczono|Zbyt|Błąd|Nieprawidłow|Konta|Użytkownik)/
+
+function looksLikeSafePolishMessage(message) {
+  return POLISH_CHARS_RE.test(message) || POLISH_PREFIX_RE.test(message)
+}
+
+function getStatus(error) {
+  const status = Number(error?.status ?? error?.statusCode)
+  return Number.isInteger(status) ? status : null
+}
+
+function getMessage(error) {
+  if (typeof error === 'string') return error.trim()
+  return String(error?.message || error?.error_description || error?.msg || '').trim()
+}
+
 export function translateAuthError(error) {
-  if (!error) return ''
+  if (!error) return FALLBACK_MESSAGE
 
-  if (error.code && codeMap[error.code]) {
-    return codeMap[error.code]
+  const code = typeof error === 'string' ? null : error.code || error.error_code
+  if (code && codeMap[code]) return codeMap[code]
+
+  const status = typeof error === 'string' ? null : getStatus(error)
+  if (status && statusMap[status]) return statusMap[status]
+  if (status >= 500 && status <= 599) {
+    return 'Wystąpił błąd serwera. Spróbuj ponownie później.'
   }
 
-  const message = typeof error === 'string' ? error : error.message || error.error_description || ''
+  const message = getMessage(error)
+  if (!message) return FALLBACK_MESSAGE
 
-  if (!message) return 'Wystąpił nieznany błąd.'
-
-  if (messageMap[message]) {
-    return messageMap[message]
-  }
+  if (messageMap[message]) return messageMap[message]
 
   for (const { match, text } of partialRules) {
-    if (match.test(message)) {
-      return text
-    }
+    if (match.test(message)) return text
   }
 
-  return message
+  if (looksLikeSafePolishMessage(message)) return message
+
+  return FALLBACK_MESSAGE
 }
+
+export { FALLBACK_MESSAGE }

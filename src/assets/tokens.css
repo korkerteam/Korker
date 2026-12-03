@@ -1,0 +1,203 @@
+/* ==========================================================================
+   Korker design tokens — the single source of truth for colour, shape,
+   elevation, layering, breakpoints and icon sizing.
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg-color: #eff5ff;
+  --bg-elevated: #f7faff;
+  --surface: rgba(255, 255, 255, 0.9);
+  --surface-strong: #ffffff;
+  --surface-soft: rgba(255, 255, 255, 0.72);
+  --surface-muted: #eef3fb;
+  --surface-hover: rgba(70, 104, 184, 0.08);
+
+  /* Text */
+  --text: #0f172a;
+  --text-strong: #0b1222;
+  --text-muted: #4a5a70;
+  --muted: var(--text-muted);
+
+  /* Borders */
+  --border: rgba(71, 85, 105, 0.26);
+  --border-soft: rgba(148, 163, 184, 0.28);
+
+  /* Brand / accent. `--accent` is safe as a filled surface with white text;
+     `--accent-strong` is safe as text on --bg/--surface. */
+  --accent: #4668b8;
+  --accent-strong: #34549c;
+  --accent-soft: #e3ebff;
+  --accent-contrast: #ffffff;
+  --primary: var(--accent);
+  --primary-hover: #3a58a0;
+  /* Backwards-compatible aliases still referenced by older components. */
+  --primary-color: var(--accent);
+  --primary-color-hover: var(--primary-hover);
+  --logo-color: var(--accent-strong);
+  --brand-blue: var(--accent);
+
+  /* Status */
+  --danger: #b42318;
+  --danger-soft: #fef2f2;
+  --success: #157347;
+  --success-soft: #e7f8ee;
+  --warning: #8a5a00;
+  --warning-soft: #fff7e0;
+  --info: var(--accent-strong);
+  --info-soft: var(--accent-soft);
+
+  /* Star rating */
+  --star: #b26a00;
+
+  /* Shape */
+  --radius-xs: 8px;
+  --radius-sm: 14px;
+  --radius: 24px;
+  --radius-md: 20px;
+  --radius-lg: 28px;
+  --radius-xl: 36px;
+  --radius-pill: 999px;
+
+  /* Elevation */
+  --shadow: 0 28px 70px rgba(15, 23, 42, 0.12);
+  --shadow-soft: 0 10px 30px rgba(15, 23, 42, 0.08);
+
+  /* Layering */
+  --z-backdrop: 900;
+  --z-modal: 1000;
+  --z-drawer: 1100;
+  --z-fab: 1200;
+  --z-menu: 1300;
+  --z-search-popup: 1350;
+  --z-toast: 1400;
+
+  /* Layout */
+  --page-max: 1180px;
+  --fab-size: 56px;
+  --fab-size-mobile: 48px;
+  --focus-ring: 0 0 0 3px var(--bg-color), 0 0 0 6px var(--accent-strong);
+  --overlay-blur: 8px;
+
+  /* Motion */
+  --theme-transition-duration: 360ms;
+  --theme-transition-easing: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-fast: 160ms;
+  --motion-base: 240ms;
+  --motion-easing: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Breakpoints (reference values; CSS media queries cannot use vars) */
+  --break-mobile: 768px;
+  --break-sidebar: 900px;
+  --break-wide: 1024px;
+
+  /* Icon scale */
+  --icon-list: 18px;
+  --icon-button: 20px;
+  --icon-header: 24px;
+  --icon-hero: 32px;
+  --icon-feature: 48px;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-color: #0f172a;
+  --bg-elevated: #131e33;
+  --surface: rgba(15, 23, 42, 0.9);
+  --surface-strong: #111c30;
+  --surface-soft: rgba(30, 41, 59, 0.85);
+  --surface-muted: #18243b;
+  --surface-hover: rgba(138, 180, 255, 0.12);
+
+  --text: #f8fafc;
+  --text-strong: #ffffff;
+  --text-muted: #c3d0e2;
+  --muted: var(--text-muted);
+
+  --border: rgba(166, 186, 214, 0.34);
+  --border-soft: rgba(148, 163, 184, 0.22);
+
+  --accent: #4668b8;
+  --accent-strong: #a8c7fa;
+  --accent-soft: rgba(120, 158, 233, 0.18);
+  --accent-contrast: #ffffff;
+  --primary: var(--accent);
+  --primary-hover: #5278c8;
+
+  --danger: #fca5a5;
+  --danger-soft: rgba(185, 28, 28, 0.22);
+  --success: #86efac;
+  --success-soft: rgba(21, 115, 71, 0.24);
+  --warning: #fde047;
+  --warning-soft: rgba(138, 90, 0, 0.28);
+  --info: #a8c7fa;
+  --info-soft: rgba(120, 158, 233, 0.18);
+  --star: #f6c453;
+
+  --shadow: 0 30px 80px rgba(2, 6, 23, 0.5);
+  --shadow-soft: 0 16px 42px rgba(2, 6, 23, 0.35);
+}
+
+/* High contrast: always a black-background theme with maximum-contrast
+   foregrounds, no translucency and no shadows. It applies on top of either
+   colour theme so that enabling "high contrast" alone is sufficient —
+   this matches the behaviour users expect from a contrast mode
+   (black background, white text, yellow accents). */
+:root[data-contrast='high'] {
+  color-scheme: dark;
+  --bg-color: #000000;
+  --bg-elevated: #000000;
+  --surface: #000000;
+  --surface-strong: #000000;
+  --surface-soft: #0d0d0d;
+  --surface-muted: #141414;
+  --surface-hover: #242424;
+  --text: #ffffff;
+  --text-strong: #ffffff;
+  --text-muted: #f2f2f2;
+  --muted: #f2f2f2;
+  --border: #ffffff;
+  --border-soft: #ffffff;
+  --accent: #ffd60a;
+  --accent-strong: #ffe45e;
+  --accent-soft: #3a3000;
+  --accent-contrast: #000000;
+  --primary: #ffd60a;
+  --primary-hover: #ffe45e;
+  --danger: #ff9d9d;
+  --danger-soft: #3d0a0a;
+  --success: #7dffa9;
+  --success-soft: #06351d;
+  --warning: #ffe45e;
+  --warning-soft: #3a3000;
+  --info: #a8c7fa;
+  --info-soft: #12294f;
+  --star: #ffd60a;
+  --shadow: none;
+  --shadow-soft: none;
+  --focus-ring: 0 0 0 3px #000000, 0 0 0 6px #ffd60a;
+  --overlay-blur: 0px;
+}
+
+/* System preference is honoured only when the user has not chosen a theme.
+   App.vue writes data-theme explicitly, so this is a fallback for no-JS. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']):not([data-theme='dark']) {
+    color-scheme: dark;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root:not([data-contrast='high']) {
+    --border: currentColor;
+    --border-soft: currentColor;
+  }
+}
+
+@media (forced-colors: active) {
+  :root {
+    --focus-ring: 0 0 0 3px Highlight;
+  }
+}

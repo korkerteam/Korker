@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch, inject } from 'vue'
+import { computed, ref, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '@/composables/useAuth.js'
 import MenuContent from '@/components/MenuContent.vue'
@@ -10,7 +10,6 @@ import MyTeachers from '@/views/menu/MyTeachers.vue'
 import FindKorks from '@/views/menu/FindKorks.vue'
 import CalendarView from '@/views/menu/CalendarView.vue'
 import UserProfilePage from '@/views/UserProfilePage.vue'
-import { toggleProfile, toggleRank, toggleTeachers } from '@/composables/menuToggle.js'
 
 const props = defineProps({
   selectedFilters: {
@@ -29,6 +28,10 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  nickname: {
+    type: String,
+    default: null,
+  },
 })
 
 const emit = defineEmits(['show-teacher', 'remove-liked-teacher', 'like-teacher', 'openAuth'])
@@ -37,26 +40,42 @@ const route = useRoute()
 const router = useRouter()
 const { isAuthenticated, needsProfile, openAuthModal } = useAuth()
 
-const homeTrigger = inject('homeTrigger')
-
 const calendarResetKey = ref(0)
+const panelRef = ref(null)
 
-const currentPanel = computed(() => route.query.panel || null)
+const AUTH_PANELS = new Set(['profile', 'teachers', 'calendar'])
 
-watch(homeTrigger, () => {
-  if (route.path !== '/') router.push('/')
-  else if (route.query.panel) router.replace('/')
+const currentPanel = computed(() => {
+  const raw = typeof route.query.panel === 'string' ? route.query.panel : null
+  return raw === 'rank' ? 'ranks' : raw
 })
 
-watch(isAuthenticated, (val) => {
-  if (!val && route.query.panel) {
-    router.push('/')
+const panelAnnouncement = computed(() => {
+  if (route.name === 'user-profile') return 'Profil użytkownika'
+  const labels = {
+    profile: 'Profil',
+    ranks: 'Ranking',
+    search: 'Wyszukiwarka korepetytorów',
+    teachers: 'Moi nauczyciele',
+    calendar: 'Kalendarz',
+  }
+  return labels[currentPanel.value] || 'Strona główna'
+})
+
+watch(currentPanel, async () => {
+  await nextTick()
+  panelRef.value?.focus()
+})
+
+watch(isAuthenticated, (value) => {
+  if (!value && AUTH_PANELS.has(currentPanel.value)) {
+    router.replace({ path: '/' })
   }
 })
 
-watch(needsProfile, (val) => {
-  if (val && route.query.panel !== 'profile') {
-    router.push({ path: '/', query: { panel: 'profile' } })
+watch(needsProfile, (value) => {
+  if (value && currentPanel.value !== 'profile') {
+    router.replace({ path: '/', query: { ...route.query, panel: 'profile' } })
   }
 })
 
@@ -65,7 +84,7 @@ watch(
   (search) => {
     const shouldOpen = search !== undefined && search !== '0' && search !== 'false' && search !== ''
     if (shouldOpen) {
-      router.replace({ path: '/', query: { panel: 'search' } })
+      router.replace({ path: '/', query: { ...route.query, search: undefined, panel: 'search' } })
     }
   },
   { immediate: true },
@@ -81,23 +100,19 @@ function requireAuth() {
 
 function navigateToPanel(panel) {
   if (currentPanel.value === panel) {
-    router.push('/')
+    router.replace({ path: '/', query: { ...route.query, panel: undefined, search: undefined } })
   } else {
-    router.push({ path: '/', query: { panel } })
+    router.replace({ path: '/', query: { ...route.query, search: undefined, panel } })
   }
 }
 
-function handleToggleProfile() {
-  toggleProfile(route, router)
-}
-
 function handleToggleRank() {
-  toggleRank(route, router)
+  navigateToPanel('ranks')
 }
 
 function handleToggleTeachers() {
   if (!requireAuth()) return
-  toggleTeachers(route, router)
+  navigateToPanel('teachers')
 }
 
 function handleToggleSearch() {
@@ -115,19 +130,20 @@ function handleToggleCalendar() {
 </script>
 
 <template>
-  <div class="content-row">
-    <div class="left-side">
+  <main ref="panelRef" class="content-row" tabindex="-1">
+    <p class="visually-hidden" aria-live="polite">{{ panelAnnouncement }}</p>
+
+    <nav class="left-side" aria-label="Panele aplikacji">
       <MenuContent
-        :show-search="props.showSearch"
         :is-tutor-account="props.isTutorAccount"
-        @toggle-profile="handleToggleProfile"
+        :active-panel="currentPanel"
         @toggle-rank="handleToggleRank"
         @toggle-teachers="handleToggleTeachers"
         @toggle-search="handleToggleSearch"
         @toggle-calendar="handleToggleCalendar"
         @open-auth="emit('openAuth')"
       />
-    </div>
+    </nav>
 
     <div class="right-side">
       <Transition name="fade" mode="out-in">
@@ -166,7 +182,7 @@ function handleToggleCalendar() {
         <HomePage v-else key="home" />
       </Transition>
     </div>
-  </div>
+  </main>
 </template>
 
 <style scoped>
@@ -176,6 +192,10 @@ function handleToggleCalendar() {
   gap: 26px;
   align-items: stretch;
   min-height: 0;
+}
+
+.content-row:focus {
+  outline: none;
 }
 
 .left-side {

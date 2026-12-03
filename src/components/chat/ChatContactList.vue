@@ -1,6 +1,11 @@
 <script setup>
+import AppIcon from '@/components/AppIcon.vue'
+
 defineProps({
-  conversations: Array,
+  conversations: {
+    type: Array,
+    default: () => [],
+  },
 })
 defineEmits(['openChat', 'close'])
 </script>
@@ -9,44 +14,31 @@ defineEmits(['openChat', 'close'])
   <div class="list-header">
     <h2 class="list-header-title">Wiadomości</h2>
     <div class="header-actions">
-      <button class="icon-btn" @click="$emit('close')">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-          <path
-            d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-            fill="currentColor"
-          />
-        </svg>
+      <button type="button" class="icon-btn" aria-label="Zamknij czat" @click="$emit('close')">
+        <AppIcon name="close" :size="20" />
       </button>
     </div>
   </div>
 
   <div class="contact-list">
-    <div v-if="conversations.length === 0" class="empty-state">Brak wiadomości</div>
-    <div
+    <div v-if="conversations.length === 0" class="empty-state">
+      <AppIcon name="forum" :size="44" />
+      <span>Brak wiadomości</span>
+    </div>
+    <button
       v-for="c in conversations"
       :key="c.userId"
+      type="button"
       class="contact-item"
       @click="$emit('openChat', c.userId)"
     >
       <div class="contact-item-left">
-        <router-link
-          :to="'/user/' + (c.nickname || c.userId)"
-          class="contact-item-avatar-link"
-          @click.prevent.stop="$emit('openChat', c.userId)"
-        >
-          <div class="contact-item-avatar" :style="{ background: c.avatarColor }">
-            <img v-if="c.profilePicture" :src="c.profilePicture" :alt="c.name" class="avatar-img" />
-            <span v-else>{{ c.name?.charAt(0) || '?' }}</span>
-          </div>
-        </router-link>
+        <div class="contact-item-avatar" :style="{ background: c.avatarColor }">
+          <img v-if="c.profilePicture" :src="c.profilePicture" :alt="c.name" class="avatar-img" />
+          <span v-else>{{ c.name?.charAt(0) || '?' }}</span>
+        </div>
         <div class="contact-item-info">
-          <router-link
-            :to="'/user/' + (c.nickname || c.userId)"
-            class="contact-item-name-link"
-            @click.prevent.stop="$emit('openChat', c.userId)"
-          >
-            <span class="contact-item-name">{{ c.name }}</span>
-          </router-link>
+          <span class="contact-item-name">{{ c.name }}</span>
           <span class="contact-item-last">{{ c.lastMessage || '' }}</span>
         </div>
       </div>
@@ -55,7 +47,7 @@ defineEmits(['openChat', 'close'])
         <span v-if="c.blockedByMe" class="blocked-badge">Zablokowany</span>
         <span v-if="c.unread > 0" class="unread-badge">{{ c.unread }}</span>
       </div>
-    </div>
+    </button>
   </div>
 </template>
 
@@ -66,7 +58,7 @@ defineEmits(['openChat', 'close'])
   justify-content: space-between;
   padding: 16px 20px;
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-contrast);
   flex-shrink: 0;
   min-height: 64px;
 }
@@ -86,8 +78,8 @@ defineEmits(['openChat', 'close'])
   height: 36px;
   border-radius: 50%;
   border: none;
-  background: rgba(255, 255, 255, 0.2);
-  color: #fff;
+  background: color-mix(in srgb, var(--accent-contrast) 20%, transparent);
+  color: var(--accent-contrast);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -96,36 +88,22 @@ defineEmits(['openChat', 'close'])
   transition: background 0.2s;
 }
 .icon-btn:hover {
-  background: rgba(255, 255, 255, 0.35);
+  background: color-mix(in srgb, var(--accent-contrast) 35%, transparent);
 }
 .icon-btn:active {
   transform: scale(0.92);
 }
-.icon-btn-small {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  border: none;
-  background: transparent;
-  color: #9ca3af;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  transition: background 0.2s;
-}
-.icon-btn-small:hover {
-  background: rgba(138, 180, 255, 0.16);
-}
 .empty-state {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   flex: 1;
-  color: var(--muted);
+  gap: 10px;
+  color: var(--text-muted);
   font-size: 16px;
   padding: 40px 20px;
+  text-align: center;
 }
 .contact-list {
   flex: 1;
@@ -141,27 +119,29 @@ defineEmits(['openChat', 'close'])
   background: transparent;
 }
 .contact-list::-webkit-scrollbar-thumb {
-  background: #d1dcee;
+  background: var(--border-soft);
   border-radius: 4px;
 }
 .contact-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  width: 100%;
   padding: 14px 20px;
   border: none;
   background: transparent;
   cursor: pointer;
   text-align: left;
+  font: inherit;
   transition: background 0.15s;
   border-bottom: 1px solid var(--border);
   color: var(--text);
 }
 .contact-item:hover {
-  background: rgba(138, 180, 255, 0.12);
+  background: var(--surface-hover);
 }
 .contact-item:active {
-  background: rgba(138, 180, 255, 0.2);
+  background: var(--surface-hover);
 }
 .contact-item-left {
   display: flex;
@@ -177,32 +157,18 @@ defineEmits(['openChat', 'close'])
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #f8fafc;
+  color: var(--accent-contrast);
   font-size: 20px;
   font-weight: 700;
   flex-shrink: 0;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--border-soft);
+  text-shadow: 0 1px 2px color-mix(in srgb, var(--text-strong) 45%, transparent);
 }
 .avatar-img {
   width: 100%;
   height: 100%;
   object-fit: cover;
-}
-.contact-item-avatar-link {
-  display: block;
-  line-height: 0;
-  text-decoration: none;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-.contact-item-name-link {
-  text-decoration: none;
-  color: inherit;
-}
-.contact-item-name-link:hover {
-  text-decoration: underline;
 }
 .contact-item-info {
   display: flex;
@@ -213,14 +179,16 @@ defineEmits(['openChat', 'close'])
   font-size: 17px;
   font-weight: 600;
   color: var(--text);
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .contact-item-last {
   font-size: 15px;
-  color: var(--muted);
+  color: var(--text-muted);
   text-overflow: ellipsis;
   white-space: nowrap;
+  overflow: hidden;
   margin-top: 4px;
 }
 .contact-item-right {
@@ -233,12 +201,12 @@ defineEmits(['openChat', 'close'])
 }
 .contact-time {
   font-size: 13px;
-  color: var(--muted);
+  color: var(--text-muted);
   white-space: nowrap;
 }
 .unread-badge {
-  background: var(--primary-color);
-  color: #fff;
+  background: var(--accent);
+  color: var(--accent-contrast);
   font-size: 12px;
   font-weight: 700;
   min-width: 20px;
@@ -250,12 +218,13 @@ defineEmits(['openChat', 'close'])
   padding: 0 6px;
 }
 .blocked-badge {
-  background: #ef4444;
-  color: #fff;
+  background: var(--danger-soft);
+  color: var(--danger);
+  border: 1px solid var(--danger);
   font-size: 10px;
   font-weight: 700;
   padding: 2px 8px;
-  border-radius: 8px;
+  border-radius: var(--radius-xs);
   text-transform: uppercase;
   letter-spacing: 0.03em;
 }
