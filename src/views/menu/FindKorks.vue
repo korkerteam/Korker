@@ -1635,16 +1635,9 @@ function goToMyTeachers() {
   }
 
   .tt-col {
-    align-self: start;
-  }
-
-  .tt-col {
     min-width: 0;
     max-width: 100%;
     align-self: start;
-  }
-
-  .tt-section {
     order: 2;
   }
 
