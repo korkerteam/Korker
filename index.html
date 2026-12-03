@@ -1,13 +1,137 @@
 <!doctype html>
-<html lang="">
+<html lang="pl">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" href="/logo.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Korker</title>
+    <title>Korker — korepetycje bez ściemy</title>
+    <meta
+      name="description"
+      content="Korker to studencki projekt wyszukiwarki korepetytorów: profile, oceny, czat i kalendarz lekcji w jednym miejscu."
+    />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <meta name="theme-color" content="#eff5ff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https: wss: ws:; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+    />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Korker" />
+    <meta property="og:locale" content="pl_PL" />
+    <meta property="og:title" content="Korker — korepetycje bez ściemy" />
+    <meta
+      property="og:description"
+      content="Wyszukiwarka korepetytorów, profile, oceny, czat i kalendarz lekcji. Studencki projekt, niekomercyjny."
+    />
+    <meta property="og:image" content="/logo.png" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="Korker — korepetycje bez ściemy" />
+    <meta
+      name="twitter:description"
+      content="Wyszukiwarka korepetytorów, profile, oceny, czat i kalendarz lekcji."
+    />
+
+    <link rel="icon" href="/logo.png" />
+    <link rel="apple-touch-icon" href="/logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="preconnect" href="https://api.supabase.co" crossorigin />
+    <link rel="preconnect" href="https://tile.openstreetmap.org" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+    />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..700,0..1,-50..200&display=swap"
+    />
+
+    <script>
+      // Apply the saved theme before paint to avoid a flash of the wrong theme.
+      ;(function () {
+        try {
+          var stored = localStorage.getItem('korker-theme')
+          var dark = stored
+            ? stored === 'dark'
+            : window.matchMedia('(prefers-color-scheme: dark)').matches
+          var contrast = localStorage.getItem('korker-high-contrast') === 'true'
+          var root = document.documentElement
+          root.setAttribute('data-theme', dark ? 'dark' : 'light')
+          root.setAttribute('data-contrast', contrast ? 'high' : 'default')
+          root.style.colorScheme = dark ? 'dark' : 'light'
+          root.style.setProperty('--contrast-mode', contrast ? 'high' : 'default')
+        } catch (error) {
+          document.documentElement.setAttribute('data-theme', 'light')
+        }
+      })()
+    </script>
+
+    <style>
+      .boot-splash {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        gap: 16px;
+        background: var(--bg-color, #eff5ff);
+        color: #4668b8;
+        font-family: system-ui, sans-serif;
+        z-index: 9999;
+      }
+
+      .boot-splash img {
+        width: 72px;
+        height: 72px;
+        animation: boot-pulse 1.4s ease-in-out infinite;
+      }
+
+      .boot-splash span {
+        font-size: 0.9rem;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+
+      @keyframes boot-pulse {
+        0%,
+        100% {
+          transform: scale(0.94);
+          opacity: 0.65;
+        }
+        50% {
+          transform: scale(1);
+          opacity: 1;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .boot-splash img {
+          animation: none;
+        }
+      }
+    </style>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div class="boot-splash" role="status" aria-live="polite">
+        <img src="/logo.png" alt="" width="72" height="72" />
+        <span>Ładowanie Korker…</span>
+      </div>
+    </div>
+    <noscript>
+      <div
+        style="
+          padding: 32px;
+          font-family: system-ui, sans-serif;
+          background: #ffffff;
+          color: #0f172a;
+        "
+      >
+        <h1>Korker wymaga JavaScriptu</h1>
+        <p>Aby korzystać z wyszukiwarki korepetytorów, włącz JavaScript w przeglądarce.</p>
+      </div>
+    </noscript>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

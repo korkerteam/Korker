@@ -4,26 +4,31 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "npm install && concurrently \"vite\" \"npm run format:watch\"",
+    "dev": "vite",
+    "dev:format": "concurrently \"vite\" \"npm run format:watch\"",
     "build": "vite build",
     "preview": "vite preview",
     "format": "prettier --write .",
-    "format:watch": "onchange \"**/*.{js,jsx,ts,tsx,vue,css,html,json,jsonc,md,yml,yaml}\" -- prettier --write {{changed}}"
+    "format:check": "prettier --check .",
+    "format:watch": "onchange \"**/*.{js,jsx,ts,tsx,vue,css,html,json,jsonc,md,yml,yaml}\" -- prettier --write {{changed}}",
+    "lint": "prettier --check .",
+    "test": "node --test \"tests/**/*.test.js\"",
+    "check": "npm run lint && npm run test && npm run build"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.110.2",
-    "leaflet": "^1.9.4",
-    "vue": "^3.5.38",
-    "vue-router": "^4.3.6"
+    "@supabase/supabase-js": "2.110.2",
+    "leaflet": "1.9.4",
+    "vue": "3.5.47",
+    "vue-router": "4.6.4"
   },
   "devDependencies": {
-    "@vitejs/plugin-vue": "^6.0.7",
-    "@vitejs/plugin-vue-jsx": "^5.1.5",
-    "concurrently": "^10.0.3",
-    "onchange": "^7.1.0",
+    "@vitejs/plugin-vue": "6.0.7",
+    "@vitejs/plugin-vue-jsx": "5.1.6",
+    "concurrently": "10.1.0",
+    "onchange": "7.1.0",
     "prettier": "3.8.4",
-    "vite": "^8.0.16",
-    "vite-plugin-vue-devtools": "^8.1.2"
+    "vite": "8.4.1",
+    "vite-plugin-vue-devtools": "8.1.5"
   },
   "engines": {
     "node": "^22.18.0 || >=24.12.0"

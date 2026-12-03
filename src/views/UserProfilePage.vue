@@ -1,5 +1,5 @@
 <script setup>
-import { ref, inject, computed, onMounted, watch, nextTick } from 'vue'
+import { ref, inject, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { supabase } from '@/lib/supabase.js'
 import { useAuth } from '@/composables/useAuth.js'
@@ -8,6 +8,7 @@ import { blockUser, unblockUser, isBlockedByMe, isBlockingMe } from '@/services/
 import { getAverageRating, getMyRatingForTutor, submitRating } from '@/services/ratingService.js'
 import LoadingBox from '@/components/LoadingBox.vue'
 import AvailabilityGrid from '@/components/AvailabilityGrid.vue'
+import AppIcon from '@/components/AppIcon.vue'
 
 const props = defineProps({
   likedTeachers: {
@@ -31,7 +32,8 @@ const blockedByMe = ref(false)
 const blockingMe = ref(false)
 const showBlockConfirm = ref(false)
 const blockLoading = ref(false)
-const teacherRating = ref(null)
+const actionError = ref('')
+const teacherRating = ref({ average: 0, count: 0 })
 const myTeacherRating = ref(null)
 const showRatingEditor = ref(false)
 const ratingDraft = ref(0)
@@ -44,8 +46,10 @@ function toggleTimetable(index) {
   } else {
     expandedTimetables.value.add(index)
     nextTick(() => {
-      const el = document.querySelectorAll('.timetable-toggle-wrap')[index]
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      document.getElementById(`timetable-${index}`)?.scrollIntoView({
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+        block: 'center',
+      })
     })
   }
 }
@@ -60,6 +64,7 @@ const formattedDraftRating = computed(() => {
 const globalChat = inject('globalChat')
 
 onMounted(async () => {
+  window.addEventListener('keydown', onBlockKeydown)
   const identifier = route.params.nickname
   if (!identifier) {
     error.value = 'Nie znaleziono użytkownika'
@@ -67,6 +72,10 @@ onMounted(async () => {
     return
   }
   await fetchProfile(identifier)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onBlockKeydown)
 })
 
 watch(
@@ -77,60 +86,51 @@ watch(
 )
 
 async function fetchProfile(identifier) {
+  const value = String(identifier || '').trim()
   loading.value = true
   error.value = ''
+  actionError.value = ''
   blockedByMe.value = false
   blockingMe.value = false
 
-  const { data, error: err } = await supabase
-    .from('users')
-    .select('*')
-    .eq('nickname', identifier)
-    .maybeSingle()
-
-  if (err) {
-    error.value = 'Błąd podczas ładowania profilu'
-    console.error('fetchProfile error:', err)
-    loading.value = false
-    return
-  }
-
-  if (!data) {
-    const { data: dataById, error: errById } = await supabase
+  try {
+    let { data, error: err } = await supabase
       .from('users')
       .select('*')
-      .eq('auth_id', identifier)
+      .eq('nickname', value)
       .maybeSingle()
 
-    if (errById || !dataById) {
+    if (err) throw err
+
+    if (!data) {
+      const column = /^\d+$/.test(value) ? 'id' : 'auth_id'
+      const fallback = await supabase.from('users').select('*').eq(column, value).maybeSingle()
+      if (fallback.error) throw fallback.error
+      data = fallback.data
+    }
+
+    if (!data) {
       error.value = 'Nie znaleziono użytkownika'
-      loading.value = false
       return
     }
 
-    profile.value = dataById
-    tutorPost.value = dataById.tutor_post || null
+    profile.value = data
+    tutorPost.value = data.tutor_post || null
     tutorOffers.value = tutorPost.value
       ? Array.isArray(tutorPost.value)
         ? tutorPost.value
         : [tutorPost.value]
       : []
-    await checkBlockStatus(dataById.auth_id)
-    if (dataById.account_type === 'tutor') await loadTeacherRating(dataById.auth_id)
-    loading.value = false
-    return
-  }
+    teacherRating.value = { average: 0, count: 0 }
 
-  profile.value = data
-  tutorPost.value = data.tutor_post || null
-  tutorOffers.value = tutorPost.value
-    ? Array.isArray(tutorPost.value)
-      ? tutorPost.value
-      : [tutorPost.value]
-    : []
-  await checkBlockStatus(data.auth_id)
-  if (data.account_type === 'tutor') await loadTeacherRating(data.auth_id)
-  loading.value = false
+    await checkBlockStatus(data.auth_id)
+    if (data.account_type === 'tutor') await loadTeacherRating(data.auth_id)
+  } catch (err) {
+    console.error('fetchProfile error:', err)
+    error.value = 'Błąd podczas ładowania profilu'
+  } finally {
+    loading.value = false
+  }
 }
 
 async function loadTeacherRating(tutorAuthId) {
@@ -153,12 +153,16 @@ async function checkBlockStatus(targetAuthId) {
     ])
     blockedByMe.value = byMe
     blockingMe.value = toMe
-  } catch {}
+  } catch (err) {
+    console.error('checkBlockStatus error:', err)
+    actionError.value = 'Nie udało się sprawdzić statusu blokady.'
+  }
 }
 
 async function handleBlock() {
   if (!profile.value) return
   blockLoading.value = true
+  actionError.value = ''
   try {
     await blockUser(profile.value.auth_id)
     blockedByMe.value = true
@@ -166,6 +170,7 @@ async function handleBlock() {
     await refreshBlockedIds()
   } catch (e) {
     console.error('blockUser error:', e)
+    actionError.value = 'Nie udało się zablokować użytkownika.'
   } finally {
     blockLoading.value = false
   }
@@ -174,12 +179,14 @@ async function handleBlock() {
 async function handleUnblock() {
   if (!profile.value) return
   blockLoading.value = true
+  actionError.value = ''
   try {
     await unblockUser(profile.value.auth_id)
     blockedByMe.value = false
     await refreshBlockedIds()
   } catch (e) {
     console.error('unblockUser error:', e)
+    actionError.value = 'Nie udało się odblokować użytkownika.'
   } finally {
     blockLoading.value = false
   }
@@ -281,14 +288,22 @@ function toggleRatingEditor() {
 async function submitTeacherRating() {
   if (!profile.value?.auth_id || !canRateTeacher.value) return
   ratingSaving.value = true
+  actionError.value = ''
   try {
     await submitRating(profile.value.auth_id, Number(ratingDraft.value))
     await loadTeacherRating(profile.value.auth_id)
     showRatingEditor.value = false
   } catch (e) {
     console.error('submitTeacherRating error:', e)
+    actionError.value = 'Nie udało się zapisać oceny.'
   } finally {
     ratingSaving.value = false
+  }
+}
+
+function onBlockKeydown(event) {
+  if (event.key === 'Escape' && showBlockConfirm.value) {
+    showBlockConfirm.value = false
   }
 }
 
@@ -328,6 +343,7 @@ function getStarFill(rating, index) {
       </div>
 
       <div v-else class="profile-card">
+        <p v-if="actionError" class="action-error" role="alert">{{ actionError }}</p>
         <div class="profile-left">
           <div class="avatar-wrapper">
             <img
@@ -379,15 +395,24 @@ function getStarFill(rating, index) {
             </div>
             <div
               class="rating-stars"
+              role="img"
               :aria-label="`Średnia ocena ${teacherRating.average || 0} z 5`"
             >
-              <span
+              <AppIcon
                 v-for="i in 5"
                 :key="i"
+                :name="
+                  getStarFill(teacherRating.average, i) === 'filled'
+                    ? 'star'
+                    : getStarFill(teacherRating.average, i) === 'half'
+                      ? 'star_half'
+                      : 'star'
+                "
+                :size="20"
+                :fill="getStarFill(teacherRating.average, i) !== 'empty'"
                 class="star"
                 :class="getStarFill(teacherRating.average, i)"
-                >★</span
-              >
+              />
             </div>
             <div class="rating-meta">
               <span v-if="teacherRating.count"
@@ -413,7 +438,19 @@ function getStarFill(rating, index) {
               <div class="rating-options-wrapper">
                 <div class="rating-options" role="radiogroup" aria-label="Wybierz ocenę">
                   <div v-for="index in 5" :key="index" class="rating-star">
-                    <span class="rating-star-icon" :class="getStarFill(ratingDraft, index)">★</span>
+                    <AppIcon
+                      :name="
+                        getStarFill(ratingDraft, index) === 'filled'
+                          ? 'star'
+                          : getStarFill(ratingDraft, index) === 'half'
+                            ? 'star_half'
+                            : 'star'
+                      "
+                      :size="30"
+                      :fill="getStarFill(ratingDraft, index) !== 'empty'"
+                      class="rating-star-icon"
+                      :class="getStarFill(ratingDraft, index)"
+                    />
                     <button
                       type="button"
                       class="rating-star-control left"
@@ -442,51 +479,43 @@ function getStarFill(rating, index) {
             </div>
           </div>
 
-          <div style="gap: 8px; display: flex; flex-direction: column; width: 100%">
+          <div class="profile-actions">
             <button
               v-if="profile && user?.id !== profile.auth_id && canAddTeacher"
               class="btn save-btn"
               :class="{ saved: isLiked }"
+              type="button"
+              :aria-pressed="isLiked"
               @click="toggleLike"
             >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-                <path
-                  v-if="!isLiked"
-                  d="M12 5v14m-7-7h14"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                />
-                <path
-                  v-else
-                  d="M20 6L9 17l-5-5"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
+              <AppIcon :name="isLiked ? 'bookmark_added' : 'bookmark_add'" :size="20" />
               {{ isLiked ? 'Dodano' : 'Dodaj' }}
             </button>
             <button
               v-if="profile && user?.id !== profile.auth_id && !blockedByMe && !blockingMe"
               class="btn btn-primary message-btn"
+              type="button"
               @click.stop="handleSendMessage"
             >
+              <AppIcon name="forum" :size="20" />
               Wyślij wiadomość
             </button>
             <button
               v-if="profile && user?.id !== profile.auth_id && !blockedByMe"
               class="btn block-btn"
+              type="button"
               @click="showBlockConfirm = true"
             >
+              <AppIcon name="block" :size="20" />
               Zablokuj użytkownika
             </button>
             <button
               v-if="profile && user?.id === profile.auth_id"
               class="btn btn-primary message-btn"
+              type="button"
               @click="router.push({ path: '/', query: { panel: 'profile' } })"
             >
+              <AppIcon name="edit" :size="20" />
               Edytuj profil
             </button>
           </div>
@@ -522,14 +551,20 @@ function getStarFill(rating, index) {
 
                 <div
                   v-if="offer.weeklyAvailability && Object.keys(offer.weeklyAvailability).length"
+                  :id="`timetable-${index}`"
                   class="timetable-toggle-wrap"
                 >
                   <button
                     type="button"
                     class="timetable-toggle-btn"
+                    :aria-expanded="expandedTimetables.has(index)"
                     @click="toggleTimetable(index)"
                   >
-                    {{ expandedTimetables.has(index) ? ' Ukryj plan' : ' Pokaż plan' }}
+                    <AppIcon
+                      :name="expandedTimetables.has(index) ? 'expand_less' : 'expand_more'"
+                      :size="18"
+                    />
+                    {{ expandedTimetables.has(index) ? 'Ukryj plan' : 'Pokaż plan' }}
                   </button>
                   <AvailabilityGrid
                     v-if="expandedTimetables.has(index)"
@@ -555,8 +590,14 @@ function getStarFill(rating, index) {
     </div>
 
     <div v-if="showBlockConfirm" class="block-overlay" @click.self="showBlockConfirm = false">
-      <div class="block-dialog">
-        <h3>Zablokuj użytkownika</h3>
+      <div
+        class="block-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="block-dialog-title"
+      >
+        <AppIcon name="block" :size="32" class="block-dialog-icon" />
+        <h3 id="block-dialog-title">Zablokuj użytkownika</h3>
         <p>
           Czy na pewno chcesz zablokować tego użytkownika? Nie będzie on mógł zobaczyć Twojego
           profilu ani wysyłać Ci wiadomości.
@@ -564,13 +605,21 @@ function getStarFill(rating, index) {
         <div class="block-dialog-actions">
           <button
             class="btn btn-secondary"
+            type="button"
             :disabled="blockLoading"
             @click="showBlockConfirm = false"
           >
             Anuluj
           </button>
-          <button class="btn block-confirm-btn" :disabled="blockLoading" @click="handleBlock">
-            {{ blockLoading ? '...' : 'Zablokuj' }}
+          <button
+            class="btn btn-danger"
+            type="button"
+            :disabled="blockLoading"
+            @click="handleBlock"
+          >
+            <span v-if="blockLoading" class="block-spinner" aria-hidden="true"></span>
+            <AppIcon v-else name="block" :size="18" />
+            Zablokuj
           </button>
         </div>
       </div>
@@ -686,19 +735,15 @@ function getStarFill(rating, index) {
 .rating-stars {
   display: flex;
   gap: 4px;
-  font-size: 1.1rem;
 }
 
 .star {
-  color: #cbd5e1;
+  color: var(--border);
 }
 
-.star.filled {
-  color: #fbbf24;
-}
-
+.star.filled,
 .star.half {
-  color: #fbbf24;
+  color: var(--star);
 }
 
 .rating-meta,
@@ -740,21 +785,13 @@ function getStarFill(rating, index) {
   font-size: 1.8rem;
   line-height: 1;
   display: inline-block;
-  width: 100%;
   text-align: center;
-  color: #cbd5e1;
+  color: var(--border);
 }
 
-.rating-star-icon.filled {
-  color: #fbbf24;
-}
-
+.rating-star-icon.filled,
 .rating-star-icon.half {
-  color: transparent;
-  background: linear-gradient(90deg, #fbbf24 50%, #cbd5e1 50%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
+  color: var(--star);
 }
 
 .rating-star-control {
@@ -1008,17 +1045,17 @@ function getStarFill(rating, index) {
   width: 100%;
   padding: 12px;
   background: transparent;
-  color: #ef4444;
-  border: 1px solid #fca5a5;
-  border-radius: 999px;
+  color: var(--danger);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-pill);
   font-weight: 600;
   font-size: 14px;
   font-family: inherit;
   cursor: pointer;
-  transition: background 0.2s;
+  transition: background var(--motion-fast) ease;
 }
 .block-btn:hover {
-  background: rgba(239, 68, 68, 0.08);
+  background: var(--danger-soft);
 }
 .blocked-notice {
   display: flex;
@@ -1223,6 +1260,44 @@ function getStarFill(rating, index) {
 
   .block-dialog-actions {
     flex-direction: column-reverse;
+  }
+}
+
+.profile-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.action-error {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-xs);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.block-dialog-icon {
+  color: var(--danger);
+}
+
+.block-spinner {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  animation: block-spin 0.6s linear infinite;
+}
+
+@keyframes block-spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 </style>

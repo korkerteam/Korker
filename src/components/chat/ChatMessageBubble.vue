@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed } from 'vue'
+import AppIcon from '@/components/AppIcon.vue'
 import { useAuth } from '@/composables/useAuth.js'
 
 const props = defineProps({
@@ -19,6 +20,7 @@ const isDeleted = computed(
 )
 const isEdited = computed(() => !!props.message?.edited_at && !isDeleted.value)
 const attachments = computed(() => (isDeleted.value ? [] : props.message?.attachments || []))
+const isRead = computed(() => !!props.message?.read_at)
 
 const MAX_EDIT_LENGTH = 500
 
@@ -105,6 +107,7 @@ function formatSize(bytes) {
             v-model="editText"
             class="edit-textarea"
             :class="{ 'textarea-over': editOverLimit }"
+            aria-label="Edytuj wiadomość"
             rows="2"
           ></textarea>
           <span
@@ -118,10 +121,15 @@ function formatSize(bytes) {
           Maksymalnie {{ MAX_EDIT_LENGTH }} znaków
         </div>
         <div class="edit-actions">
-          <button class="edit-btn save-btn" :disabled="editOverLimit" @click="saveEdit">
+          <button
+            type="button"
+            class="edit-btn save-btn"
+            :disabled="editOverLimit"
+            @click="saveEdit"
+          >
             Zapisz
           </button>
-          <button class="edit-btn cancel-btn" @click="cancelEdit">Anuluj</button>
+          <button type="button" class="edit-btn cancel-btn" @click="cancelEdit">Anuluj</button>
         </div>
       </div>
       <div v-else class="bubble-row">
@@ -140,12 +148,7 @@ function formatSize(bytes) {
                     <img :src="att.url" :alt="att.name" class="att-image" loading="lazy" />
                   </a>
                   <a v-else :href="att.url" target="_blank" class="att-file" download>
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-                      <path
-                        d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8l-6-6zM6 20V4h7v5h5v11H6z"
-                        fill="currentColor"
-                      />
-                    </svg>
+                    <AppIcon name="description" :size="20" />
                     <div class="att-file-info">
                       <span class="att-file-name">{{ att.name }}</span>
                       <span class="att-file-size">{{ formatSize(att.size) }}</span>
@@ -156,31 +159,52 @@ function formatSize(bytes) {
             </template>
           </template>
         </div>
-        <div v-if="isMine && !isDeleted" class="msg-actions">
-          <button v-if="!showDeleteConfirm" class="action-btn" title="Edytuj" @click="startEdit">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
-              <path
-                d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"
-                fill="currentColor"
-              />
-            </svg>
+        <div
+          v-if="isMine && !isDeleted"
+          class="msg-actions"
+          :class="{ 'msg-actions-confirm': showDeleteConfirm }"
+        >
+          <button
+            v-if="!showDeleteConfirm"
+            type="button"
+            class="action-btn"
+            title="Edytuj"
+            aria-label="Edytuj wiadomość"
+            @click="startEdit"
+          >
+            <AppIcon name="edit" :size="18" />
           </button>
-          <button v-if="!showDeleteConfirm" class="action-btn" title="Usuń" @click="confirmDelete">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
-              <path
-                d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"
-                fill="currentColor"
-              />
-            </svg>
+          <button
+            v-if="!showDeleteConfirm"
+            type="button"
+            class="action-btn"
+            title="Usuń"
+            aria-label="Usuń wiadomość"
+            @click="confirmDelete"
+          >
+            <AppIcon name="delete" :size="18" />
           </button>
-          <div v-if="showDeleteConfirm" class="delete-confirm">
+          <div
+            v-if="showDeleteConfirm"
+            class="delete-confirm"
+            role="group"
+            aria-label="Potwierdź usunięcie wiadomości"
+          >
             <span class="confirm-text">Usunąć?</span>
-            <button class="confirm-yes" @click="executeDelete">Tak</button>
-            <button class="confirm-no" @click="cancelDelete">Nie</button>
+            <button type="button" class="confirm-yes" @click="executeDelete">Tak</button>
+            <button type="button" class="confirm-no" @click="cancelDelete">Nie</button>
           </div>
         </div>
       </div>
       <span class="msg-time" :class="{ 'msg-time-right': isMine }">
+        <AppIcon
+          v-if="isMine"
+          :name="isRead ? 'done_all' : 'done'"
+          :size="16"
+          :label="isRead ? 'Przeczytano' : 'Wysłano'"
+          class="read-status"
+          :class="{ 'read-status-read': isRead }"
+        />
         {{ formatTime(message?.created_at) }}
         <span v-if="isEdited" class="msg-edited">(edytowano)</span>
       </span>
@@ -219,7 +243,7 @@ function formatSize(bytes) {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
+  color: var(--accent-contrast);
   font-size: 15px;
   font-weight: 700;
   flex-shrink: 0;
@@ -259,20 +283,29 @@ function formatSize(bytes) {
   border-bottom-left-radius: 5px;
 }
 .bubble-mine {
-  background: var(--primary-color);
-  color: #fff;
+  background: var(--accent);
+  color: var(--accent-contrast);
   border-bottom-right-radius: 5px;
 }
 .bubble-mine ::selection {
-  background: rgba(255, 255, 255, 0.25);
+  background: color-mix(in srgb, var(--accent-contrast) 30%, transparent);
 }
 .msg-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 13px;
-  color: var(--muted);
+  color: var(--text-muted);
   padding: 0 4px;
 }
 .msg-time-right {
   align-self: flex-end;
+}
+.read-status {
+  color: var(--text-muted);
+}
+.read-status-read {
+  color: var(--accent-strong);
 }
 .msg-edited {
   font-style: italic;
@@ -287,14 +320,23 @@ function formatSize(bytes) {
   opacity: 0;
   transition: opacity 0.15s;
 }
-.msg-row-me:hover .msg-actions {
+.msg-row-me:hover .msg-actions,
+.msg-row-me:focus-within .msg-actions,
+.msg-actions-confirm {
   opacity: 1;
 }
+@media (hover: none) {
+  .msg-actions {
+    opacity: 1;
+  }
+}
 .action-btn {
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   border: none;
   background: transparent;
-  color: var(--muted);
+  color: var(--text-muted);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -303,46 +345,50 @@ function formatSize(bytes) {
   flex-shrink: 0;
 }
 .action-btn:hover {
-  background: rgba(138, 180, 255, 0.16);
+  background: var(--surface-hover);
   color: var(--text);
 }
 .delete-confirm {
   display: flex;
   align-items: center;
-  gap: 4px;
-  background: #fff;
-  border-radius: 8px;
-  padding: 2px 6px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  gap: 6px;
+  background: var(--surface-strong);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  padding: 4px 6px;
+  box-shadow: var(--shadow-soft);
   white-space: nowrap;
 }
 .confirm-text {
   font-size: 12px;
-  color: #ef4444;
+  color: var(--danger);
   font-weight: 600;
 }
 .confirm-yes,
 .confirm-no {
+  min-width: 44px;
+  min-height: 44px;
   border: none;
-  border-radius: 4px;
-  padding: 2px 8px;
-  font-size: 12px;
+  border-radius: var(--radius-xs);
+  padding: 10px 14px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
 }
 .confirm-yes {
-  background: #ef4444;
-  color: #fff;
+  background: var(--danger);
+  color: var(--surface-strong);
 }
 .confirm-no {
-  background: #e8edf5;
-  color: #555;
+  background: var(--surface-muted);
+  color: var(--text);
 }
 .confirm-yes:hover {
-  background: #dc2626;
+  filter: brightness(0.92);
 }
 .confirm-no:hover {
-  background: #d1dcee;
+  background: var(--surface-hover);
 }
 .bubble-text {
   white-space: pre-wrap;
@@ -381,23 +427,23 @@ function formatSize(bytes) {
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: var(--radius-xs);
   text-decoration: none;
   transition: background 0.15s;
 }
 .bubble-mine .att-file {
-  background: rgba(255, 255, 255, 0.15);
-  color: #fff;
+  background: color-mix(in srgb, var(--accent-contrast) 15%, transparent);
+  color: var(--accent-contrast);
 }
 .bubble-mine .att-file:hover {
-  background: rgba(255, 255, 255, 0.25);
+  background: color-mix(in srgb, var(--accent-contrast) 25%, transparent);
 }
 .bubble-them .att-file {
-  background: rgba(0, 0, 0, 0.04);
-  color: #1a1a2e;
+  background: var(--surface-muted);
+  color: var(--text);
 }
 .bubble-them .att-file:hover {
-  background: rgba(0, 0, 0, 0.08);
+  background: var(--surface-hover);
 }
 .att-file-info {
   display: flex;
@@ -421,24 +467,29 @@ function formatSize(bytes) {
   gap: 6px;
 }
 .edit-textarea {
-  width: 280px;
-  border: 2px solid var(--primary-color);
-  border-radius: 12px;
+  width: min(280px, 100%);
+  box-sizing: border-box;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius-sm);
   padding: 10px 14px;
   font-size: 16px;
   font-family: inherit;
   line-height: 1.5;
   resize: none;
   outline: none;
-  background: #fff;
-  color: #1a1a2e;
+  background: var(--surface-strong);
+  color: var(--text);
 }
 .edit-textarea:focus {
-  box-shadow: 0 0 0 3px rgba(79, 117, 199, 0.2);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.edit-textarea:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
 }
 .edit-textarea.textarea-over {
-  border-color: #ef4444;
-  color: #ef4444;
+  border-color: var(--danger);
+  color: var(--danger);
 }
 .edit-textarea-wrap {
   position: relative;
@@ -448,17 +499,17 @@ function formatSize(bytes) {
   bottom: 8px;
   right: 8px;
   font-size: 11px;
-  color: var(--muted);
+  color: var(--text-muted);
   pointer-events: none;
   line-height: 1;
 }
 .edit-char-count.char-count-over {
-  color: #ef4444;
+  color: var(--danger);
   font-weight: 600;
 }
 .edit-limit-warning {
   font-size: 12px;
-  color: #ef4444;
+  color: var(--danger);
   font-weight: 500;
 }
 .edit-actions {
@@ -467,7 +518,7 @@ function formatSize(bytes) {
 }
 .edit-btn {
   border: none;
-  border-radius: 8px;
+  border-radius: var(--radius-xs);
   padding: 6px 16px;
   font-size: 13px;
   font-weight: 600;
@@ -475,17 +526,17 @@ function formatSize(bytes) {
   transition: all 0.15s;
 }
 .save-btn {
-  background: var(--primary-color);
-  color: #fff;
+  background: var(--accent);
+  color: var(--accent-contrast);
 }
 .save-btn:hover {
-  background: #3d62ad;
+  background: var(--primary-hover);
 }
 .cancel-btn {
-  background: #e8edf5;
-  color: #555;
+  background: var(--surface-muted);
+  color: var(--text);
 }
 .cancel-btn:hover {
-  background: #d1dcee;
+  background: var(--surface-hover);
 }
 </style>

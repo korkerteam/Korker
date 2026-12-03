@@ -1,12 +1,14 @@
 <script setup>
+import AppIcon from '@/components/AppIcon.vue'
+
 const props = defineProps({
-  showSearch: {
-    type: Boolean,
-    default: true,
-  },
   isTutorAccount: {
     type: Boolean,
     default: false,
+  },
+  activePanel: {
+    type: String,
+    default: null,
   },
 })
 
@@ -16,70 +18,40 @@ const emit = defineEmits([
   'toggleTeachers',
   'toggleSearch',
   'toggleCalendar',
-  'openAuth',
 ])
 
-function handleRankClick() {
-  emit('toggleRank')
-}
-
-function handleTeachersClick() {
-  emit('toggleTeachers')
-}
-
-function handleSearchClick() {
-  emit('toggleSearch')
-}
-
-function handleCalendarClick() {
-  emit('toggleCalendar')
-}
+const items = [
+  {
+    panel: 'search',
+    icon: 'search',
+    label: () => (props.isTutorAccount ? 'Zobacz innych nauczycieli' : 'Szukaj korepetycji'),
+    event: 'toggleSearch',
+  },
+  { panel: 'ranks', icon: 'military_tech', label: () => 'Ranking', event: 'toggleRank' },
+  {
+    panel: 'teachers',
+    icon: 'group',
+    label: () => (props.isTutorAccount ? 'Moi studenci' : 'Moi nauczyciele'),
+    event: 'toggleTeachers',
+  },
+  { panel: 'calendar', icon: 'calendar_month', label: () => 'Kalendarz', event: 'toggleCalendar' },
+]
 </script>
 
 <template>
-  <nav class="menu-sidebar">
-    <button class="menu-item search" @click="handleSearchClick">
+  <nav class="menu-sidebar" aria-label="Menu aplikacji">
+    <button
+      v-for="item in items"
+      :key="item.panel"
+      class="menu-item"
+      type="button"
+      :aria-current="activePanel === item.panel ? 'page' : undefined"
+      @click="emit(item.event)"
+    >
       <span class="icon">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M10.5 3a7.5 7.5 0 015.96 12.19l4.67 4.67a1 1 0 01-1.42 1.42l-4.67-4.67A7.5 7.5 0 1110.5 3zm0 2a5.5 5.5 0 100 11 5.5 5.5 0 000-11z"
-          />
-        </svg>
+        <AppIcon :name="item.icon" :size="20" :fill="activePanel === item.panel" />
       </span>
-      <span>{{ props.isTutorAccount ? 'Zobacz innych nauczycieli' : 'Szukaj korepetycji' }}</span>
-    </button>
-
-    <button class="menu-item rank" @click="handleRankClick">
-      <span class="icon">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M12 2l2.54 7.82H22l-6.5 4.72 2.5 7.86L12 17.64 6 22.4l2.5-7.86L2 9.82h7.46L12 2z"
-          />
-        </svg>
-      </span>
-      <span>Ranking</span>
-    </button>
-
-    <button class="menu-item teachers" @click="handleTeachersClick">
-      <span class="icon">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M12 12a4 4 0 100-8 4 4 0 000 8zm0 2c-4.42 0-8 2.24-8 5v1h16v-1c0-2.76-3.58-5-8-5z"
-          />
-        </svg>
-      </span>
-      <span>{{ props.isTutorAccount ? 'Moi studenci' : 'Moi nauczyciele' }}</span>
-    </button>
-
-    <button class="menu-item menu-item-calendar" @click="handleCalendarClick">
-      <span class="icon">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M7 2a1 1 0 011 1v1h8V3a1 1 0 112 0v1h1a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2h1V3a1 1 0 011-1zm13 7H4v10h16V9z"
-          />
-        </svg>
-      </span>
-      <span>Kalendarz</span>
+      <span>{{ item.label() }}</span>
     </button>
   </nav>
 </template>
@@ -88,7 +60,7 @@ function handleCalendarClick() {
 .menu-sidebar {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   padding: 24px 0;
   max-height: 78vh;
   overflow: visible;
@@ -97,37 +69,33 @@ function handleCalendarClick() {
 .menu-item {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
   width: 100%;
-  min-height: 72px;
-  padding: 18px 20px;
-  border: none;
-  border-radius: 0 38px 38px 0;
+  min-height: 64px;
+  padding: 12px 18px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
   background: var(--accent);
-  color: #ffffff;
-  font-size: 15px;
+  color: var(--accent-contrast);
+  font-size: 0.92rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.02em;
   text-align: left;
   cursor: pointer;
-  box-shadow: none;
   transition:
-    transform 0.22s ease,
-    background 0.22s ease;
-}
-
-:root[data-contrast='high'] .menu-item {
-  background: linear-gradient(135deg, #f2b500 0%, #ffcf33 100%);
-  color: #1f2937;
+    transform var(--motion-fast) ease,
+    background-color var(--motion-fast) ease,
+    box-shadow var(--motion-fast) ease;
 }
 
 .menu-item:hover {
-  background: var(--primary-color-hover);
+  background: var(--primary-hover);
 }
 
-:root[data-contrast='high'] .menu-item:hover {
-  background: linear-gradient(135deg, #ffcf33 0%, #f2b500 100%);
+.menu-item[aria-current='page'] {
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  background: var(--primary-hover);
 }
 
 .icon {
@@ -135,24 +103,15 @@ function handleCalendarClick() {
   height: 38px;
   display: grid;
   place-items: center;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.16);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.18);
+  flex-shrink: 0;
 }
 
-:root[data-contrast='high'] .icon {
-  background: rgba(31, 41, 55, 0.12);
+:global(:root[data-contrast='high']) .icon {
+  background: transparent;
+  color: var(--accent-contrast);
 }
-
-.icon svg {
-  width: 20px;
-  height: 20px;
-  fill: #ffffff;
-}
-
-:root[data-contrast='high'] .icon svg {
-  fill: #1f2937;
-}
-
 @media (max-width: 900px) {
   .menu-sidebar {
     display: none;

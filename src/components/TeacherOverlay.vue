@@ -1,6 +1,7 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import LoadingBox from '@/components/LoadingBox.vue'
+import AppIcon from '@/components/AppIcon.vue'
 import { supabase } from '@/lib/supabase.js'
 
 const props = defineProps({ teacher: { type: Object, default: null } })
@@ -10,6 +11,8 @@ const profile = ref(null)
 const tutorPost = ref(null)
 const loading = ref(false)
 const error = ref('')
+const modalRef = ref(null)
+let previouslyFocused = null
 
 const displayName = computed(() => {
   if (!profile.value) return props.teacher?.name || 'Korepetytor'
@@ -127,7 +130,7 @@ watch(
           query = query.eq('id', lookupId)
         }
 
-        const { data, fetchError } = await query.maybeSingle()
+        const { data, error: fetchError } = await query.maybeSingle()
         if (fetchError) throw fetchError
 
         profile.value = data || fallbackProfile
@@ -147,29 +150,85 @@ watch(
   },
   { immediate: true },
 )
+
+function closeOverlay() {
+  emit('close')
+  nextTick(() => previouslyFocused?.focus?.())
+}
+
+function onKeydown(event) {
+  if (!props.teacher) return
+  if (event.key === 'Escape') {
+    event.stopPropagation()
+    closeOverlay()
+    return
+  }
+  if (event.key !== 'Tab' || !modalRef.value) return
+  const focusable = modalRef.value.querySelectorAll(
+    'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+  )
+  if (!focusable.length) return
+  const first = focusable[0]
+  const last = focusable[focusable.length - 1]
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
+watch(
+  () => props.teacher,
+  (teacher) => {
+    if (teacher) {
+      previouslyFocused = document.activeElement
+      nextTick(() => modalRef.value?.focus())
+    }
+  },
+)
+
+onMounted(() => window.addEventListener('keydown', onKeydown))
+onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
-  <div v-if="teacher" class="teacher-overlay" @click="emit('close')">
-    <div class="teacher-card-modal" @click.stop>
-      <button class="close-x" @click="emit('close')">×</button>
+  <div v-if="teacher" class="teacher-overlay" @click="closeOverlay">
+    <div
+      ref="modalRef"
+      class="teacher-card-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="teacher-modal-title"
+      tabindex="-1"
+      @click.stop
+    >
+      <button
+        class="close-x"
+        type="button"
+        aria-label="Zamknij profil korepetytora"
+        @click="closeOverlay"
+      >
+        <AppIcon name="close" :size="22" />
+      </button>
 
-      <LoadingBox v-if="loading" />
+      <LoadingBox v-if="loading" label="Ładowanie profilu" min-height="200px" />
 
       <template v-else>
         <div class="teacher-modal-header">
           <div v-if="avatarSrc" class="avatar-large">
-            <img :src="avatarSrc" :alt="displayName" />
+            <img :src="avatarSrc" :alt="''" />
           </div>
           <div v-else class="avatar-large">{{ displayName?.charAt(0) || 'K' }}</div>
           <div>
-            <h3>{{ displayName }}</h3>
+            <h3 id="teacher-modal-title">{{ displayName }}</h3>
             <p class="muted">{{ subjectText }} • {{ levelText }}</p>
           </div>
         </div>
 
         <div class="teacher-modal-body">
-          <div v-if="error" class="error-text">{{ error }}</div>
+          <div v-if="error" class="error-text" role="alert">{{ error }}</div>
 
           <div class="info-grid">
             <div class="info-cell">
@@ -177,7 +236,7 @@ watch(
               <span class="value">{{ subjectText }}</span>
             </div>
             <div class="info-cell">
-              <span class="label">Payout</span>
+              <span class="label">Stawka</span>
               <span class="value">{{ priceText }}</span>
             </div>
             <div class="info-cell">
@@ -204,21 +263,25 @@ watch(
 .teacher-overlay {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: var(--z-modal);
   display: flex;
   justify-content: center;
   align-items: center;
-  background: rgba(10, 20, 40, 0.4);
+  padding: 16px;
+  background: rgba(2, 6, 23, 0.6);
+  backdrop-filter: blur(var(--overlay-blur));
 }
 .teacher-card-modal {
   background: var(--surface-strong);
   padding: 20px;
-  border-radius: 18px;
+  border-radius: var(--radius);
   width: min(620px, 92vw);
-  box-shadow: var(--shadow-soft);
+  box-shadow: var(--shadow);
+  border: 1px solid var(--border);
   position: relative;
   max-height: 88vh;
   overflow-y: auto;
+  color: var(--text);
 }
 .teacher-modal-header {
   display: flex;
@@ -293,15 +356,24 @@ watch(
 }
 .close-x {
   position: absolute;
-  right: 12px;
-  top: 8px;
-  background: transparent;
-  border: none;
-  font-size: 22px;
+  right: 10px;
+  top: 10px;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  color: var(--text);
   cursor: pointer;
 }
+.close-x:hover {
+  background: var(--surface-hover);
+}
 .error-text {
-  color: #c2410c;
+  color: var(--danger);
   font-size: 14px;
+  font-weight: 600;
 }
 </style>

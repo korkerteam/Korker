@@ -1,5 +1,6 @@
 <script setup>
 import { ref, watch, nextTick, onMounted } from 'vue'
+import AppIcon from '@/components/AppIcon.vue'
 import ChatMessageBubble from './ChatMessageBubble.vue'
 import ChatInputBar from './ChatInputBar.vue'
 import { useMessaging } from '@/composables/useMessaging.js'
@@ -16,6 +17,7 @@ const { editMessage, deleteMessage } = useMessaging()
 
 const body = ref(null)
 const newMsg = ref('')
+const showScrollButton = ref(false)
 
 function getDateKey(dateStr) {
   if (!dateStr) return ''
@@ -43,11 +45,19 @@ function formatDateDivider(dateStr) {
   return d.toLocaleDateString('pl-PL', { day: 'numeric', month: 'long', year: 'numeric' })
 }
 
+function updateScrollState() {
+  const el = body.value
+  if (!el) return
+  const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+  showScrollButton.value = distanceFromBottom > 120
+}
+
 function scrollDown() {
   nextTick(() =>
     requestAnimationFrame(() => {
       if (body.value) {
         body.value.scrollTop = body.value.scrollHeight
+        showScrollButton.value = false
       }
     }),
   )
@@ -57,7 +67,10 @@ onMounted(() => scrollDown())
 
 watch(
   () => props.messages,
-  () => scrollDown(),
+  () => {
+    if (!showScrollButton.value) scrollDown()
+    else nextTick(updateScrollState)
+  },
   { deep: false },
 )
 
@@ -85,13 +98,8 @@ function handleDelete(id) {
 
 <template>
   <div class="conversation-header">
-    <button class="icon-btn" @click="$emit('back')">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-        <path
-          d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"
-          fill="currentColor"
-        />
-      </svg>
+    <button type="button" class="icon-btn" aria-label="Wróć do listy rozmów" @click="$emit('back')">
+      <AppIcon name="arrow_back" :size="20" />
     </button>
     <router-link
       :to="'/user/' + (contact?.nickname || contact?.userId)"
@@ -111,16 +119,19 @@ function handleDelete(id) {
         <span class="conversation-header-name">{{ contact?.name || 'Ładowanie...' }}</span>
       </div>
     </router-link>
-    <button class="icon-btn" @click="$emit('close')">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-        <path
-          d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-          fill="currentColor"
-        />
-      </svg>
+    <button type="button" class="icon-btn" aria-label="Zamknij czat" @click="$emit('close')">
+      <AppIcon name="close" :size="20" />
     </button>
   </div>
-  <div ref="body" class="message-scroll">
+  <div
+    ref="body"
+    class="message-scroll"
+    role="log"
+    aria-live="polite"
+    aria-relevant="additions"
+    aria-label="Wiadomości"
+    @scroll.passive="updateScrollState"
+  >
     <div v-if="loading" class="loading-state">Ładowanie wiadomości...</div>
     <div v-else-if="!messages || messages.length === 0" class="empty-state">
       Brak wiadomości. Rozpocznij rozmowę!
@@ -137,6 +148,15 @@ function handleDelete(id) {
       />
     </template>
   </div>
+  <button
+    v-if="showScrollButton"
+    type="button"
+    class="scroll-bottom"
+    aria-label="Przewiń do najnowszych wiadomości"
+    @click="scrollDown"
+  >
+    <AppIcon name="arrow_downward" :size="20" />
+  </button>
   <div v-if="blocked" class="blocked-bar">
     Zablokowałeś tego użytkownika. Nie możesz wysyłać wiadomości.
   </div>
@@ -150,7 +170,7 @@ function handleDelete(id) {
   justify-content: space-between;
   padding: 16px 20px;
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-contrast);
   flex-shrink: 0;
   min-height: 64px;
 }
@@ -159,8 +179,8 @@ function handleDelete(id) {
   height: 36px;
   border-radius: 50%;
   border: none;
-  background: rgba(255, 255, 255, 0.2);
-  color: #fff;
+  background: color-mix(in srgb, var(--accent-contrast) 20%, transparent);
+  color: var(--accent-contrast);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -169,7 +189,7 @@ function handleDelete(id) {
   transition: background 0.2s;
 }
 .icon-btn:hover {
-  background: rgba(255, 255, 255, 0.35);
+  background: color-mix(in srgb, var(--accent-contrast) 35%, transparent);
 }
 .icon-btn:active {
   transform: scale(0.92);
@@ -192,11 +212,11 @@ function handleDelete(id) {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
+  color: var(--accent-contrast);
   font-size: 18px;
   font-weight: 700;
   flex-shrink: 0;
-  border: 1px white solid;
+  border: 1px solid var(--accent-contrast);
   overflow: hidden;
 }
 .header-avatar-img {
@@ -212,6 +232,7 @@ function handleDelete(id) {
 .conversation-header-name {
   font-size: 19px;
   font-weight: 700;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -221,7 +242,7 @@ function handleDelete(id) {
   align-items: center;
   justify-content: center;
   flex: 1;
-  color: var(--muted);
+  color: var(--text-muted);
   font-size: 16px;
   padding: 20px;
 }
@@ -232,7 +253,7 @@ function handleDelete(id) {
   padding: 8px 0;
   font-size: 12px;
   font-weight: 600;
-  color: var(--muted);
+  color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.05em;
   user-select: none;
@@ -264,17 +285,37 @@ function handleDelete(id) {
   background: transparent;
 }
 .message-scroll::-webkit-scrollbar-thumb {
-  background: #d1dcee;
+  background: var(--border-soft);
   border-radius: 4px;
+}
+.scroll-bottom {
+  position: absolute;
+  right: 18px;
+  bottom: 96px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface-strong);
+  color: var(--accent-strong);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-soft);
+  transition: all var(--motion-fast) ease;
+}
+.scroll-bottom:hover {
+  background: var(--surface-muted);
 }
 .blocked-bar {
   padding: 14px 20px;
   text-align: center;
   font-size: 14px;
   font-weight: 500;
-  color: #ef4444;
-  background: rgba(239, 68, 68, 0.06);
-  border-top: 1px solid #fca5a5;
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-top: 1px solid var(--danger);
   flex-shrink: 0;
 }
 </style>

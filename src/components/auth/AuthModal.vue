@@ -1,11 +1,15 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuth } from '@/composables/useAuth.js'
 import { translateAuthError } from '@/utils/authErrors.js'
 import { upsertProfile } from '@/services/profileService.js'
+import AppIcon from '@/components/AppIcon.vue'
 
 const LIMITS = { name: 30, surname: 30 }
+
+const FOCUSABLE =
+  'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
 
 const router = useRouter()
 
@@ -16,21 +20,92 @@ const { signIn, signUp, authModalMode } = useAuth()
 const isLogin = computed(() => authModalMode.value === 'login')
 const email = ref('')
 const password = ref('')
+const confirmPassword = ref('')
 const name = ref('')
 const surname = ref('')
 const error = ref('')
 const success = ref('')
 const submitting = ref(false)
+const signupCompleted = ref(false)
+const cardRef = ref(null)
+const firstFieldRef = ref(null)
+
+const passwordStrength = computed(() => {
+  const value = password.value
+  if (!value) return null
+
+  let score = 0
+  if (value.length >= 8) score += 1
+  if (value.length >= 12) score += 1
+  if (/[a-z]/.test(value) && /[A-Z]/.test(value)) score += 1
+  if (/\d/.test(value)) score += 1
+  if (/[^\w\s]/.test(value)) score += 1
+
+  if (score <= 2) return { label: 'słabe', level: 'weak' }
+  if (score <= 3) return { label: 'średnie', level: 'medium' }
+  return { label: 'silne', level: 'strong' }
+})
+
+function messageFor(err) {
+  const text = translateAuthError(err?.code ? err : err?.message || '')
+  return text || 'Wystąpił błąd. Spróbuj ponownie.'
+}
 
 function toggleMode() {
   authModalMode.value = isLogin.value ? 'signup' : 'login'
   error.value = ''
   success.value = ''
+  signupCompleted.value = false
+  confirmPassword.value = ''
 }
+
+function handleKeydown(event) {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    emit('close')
+    return
+  }
+  if (event.key !== 'Tab' || !cardRef.value) return
+
+  const nodes = Array.from(cardRef.value.querySelectorAll(FOCUSABLE)).filter(
+    (node) => node.offsetParent !== null,
+  )
+  if (nodes.length === 0) return
+
+  const first = nodes[0]
+  const last = nodes[nodes.length - 1]
+
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('keydown', handleKeydown)
+  nextTick(() => firstFieldRef.value?.focus())
+})
+
+onUnmounted(() => {
+  document.removeEventListener('keydown', handleKeydown)
+})
 
 async function handleSubmit() {
   error.value = ''
   success.value = ''
+
+  if (signupCompleted.value) {
+    emit('close')
+    router.push({ path: '/', query: { panel: 'profile' } })
+    return
+  }
+
+  email.value = email.value.trim()
+  name.value = name.value.trim()
+  surname.value = surname.value.trim()
 
   if (!email.value || !password.value) {
     error.value = 'Wypełnij wszystkie pola'
@@ -61,6 +136,11 @@ async function handleSubmit() {
     return
   }
 
+  if (!isLogin.value && password.value !== confirmPassword.value) {
+    error.value = 'Hasła nie są identyczne'
+    return
+  }
+
   submitting.value = true
   try {
     if (isLogin.value) {
@@ -71,12 +151,19 @@ async function handleSubmit() {
       const data = await signUp(email.value, password.value, {
         data: { name: name.value, surname: surname.value },
       })
+      const hasSession = !!data?.session
+      signupCompleted.value = hasSession
+
       if (data?.user?.id) {
         try {
           await upsertProfile({ name: name.value, surname: surname.value }, data.user.id)
-        } catch {}
+        } catch (profileError) {
+          error.value = `Konto utworzone, ale nie udało się zapisać profilu: ${messageFor(profileError)}`
+          return
+        }
       }
-      if (data?.session) {
+
+      if (hasSession) {
         emit('close')
         router.push({ path: '/', query: { panel: 'profile' } })
       } else {
@@ -84,7 +171,7 @@ async function handleSubmit() {
       }
     }
   } catch (err) {
-    error.value = translateAuthError(err.message)
+    error.value = messageFor(err)
   } finally {
     submitting.value = false
   }
@@ -93,29 +180,28 @@ async function handleSubmit() {
 
 <template>
   <div class="modal-overlay" @click.self="emit('close')">
-    <div class="modal-card" :style="{ '--modal-w': isLogin ? '360px' : '460px' }">
-      <button class="close-btn" @click="emit('close')" type="button">
-        <svg
-          viewBox="0 0 24 24"
-          width="20"
-          height="20"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-        >
-          <line x1="18" y1="6" x2="6" y2="18" />
-          <line x1="6" y1="6" x2="18" y2="18" />
-        </svg>
+    <div
+      ref="cardRef"
+      class="modal-card"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="auth-modal-title"
+      :style="{ '--modal-w': isLogin ? '360px' : '460px' }"
+    >
+      <button class="close-btn" type="button" aria-label="Zamknij" @click="emit('close')">
+        <AppIcon name="close" :size="20" />
       </button>
 
-      <h2 class="modal-title">{{ isLogin ? 'Zaloguj się' : 'Zarejestruj się' }}</h2>
+      <h2 id="auth-modal-title" class="modal-title">
+        {{ isLogin ? 'Zaloguj się' : 'Zarejestruj się' }}
+      </h2>
 
-      <form @submit.prevent="handleSubmit" class="auth-form">
+      <form class="auth-form" @submit.prevent="handleSubmit">
         <div class="field">
           <label for="email">Email</label>
           <input
             id="email"
+            ref="firstFieldRef"
             v-model="email"
             type="email"
             placeholder="twoj@email.pl"
@@ -124,7 +210,7 @@ async function handleSubmit() {
           />
         </div>
 
-        <div v-show="!isLogin" class="field-row">
+        <div v-if="!isLogin" class="field-row">
           <div class="field">
             <label for="name">Imię</label>
             <input
@@ -156,16 +242,44 @@ async function handleSubmit() {
             v-model="password"
             type="password"
             placeholder="••••••"
-            autocomplete="current-password"
+            :autocomplete="isLogin ? 'current-password' : 'new-password'"
+            maxlength="128"
+          />
+          <p
+            v-if="!isLogin && passwordStrength"
+            class="strength-hint"
+            :class="'strength-' + passwordStrength.level"
+            aria-live="polite"
+          >
+            Siła hasła: {{ passwordStrength.label }}
+          </p>
+        </div>
+
+        <div v-if="!isLogin" class="field">
+          <label for="confirm-password">Potwierdź hasło</label>
+          <input
+            id="confirm-password"
+            v-model="confirmPassword"
+            type="password"
+            placeholder="••••••"
+            autocomplete="new-password"
             maxlength="128"
           />
         </div>
 
-        <p v-if="error" class="msg msg-error">{{ error }}</p>
-        <p v-if="success" class="msg msg-success">{{ success }}</p>
+        <p v-if="error" class="msg msg-error" role="alert">{{ error }}</p>
+        <p v-if="success" class="msg msg-success" aria-live="polite">{{ success }}</p>
 
-        <button class="submit-btn" type="submit" :disabled="submitting">
-          {{ submitting ? 'Proszę czekać...' : isLogin ? 'Zaloguj się' : 'Zarejestruj się' }}
+        <button class="btn btn-primary submit-btn" type="submit" :disabled="submitting">
+          {{
+            submitting
+              ? 'Proszę czekać...'
+              : signupCompleted
+                ? 'Przejdź do profilu'
+                : isLogin
+                  ? 'Zaloguj się'
+                  : 'Zarejestruj się'
+          }}
         </button>
       </form>
 
@@ -183,24 +297,29 @@ async function handleSubmit() {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: var(--z-modal);
   display: flex;
   justify-content: center;
   align-items: center;
-  background: rgba(0, 0, 0, 0.4);
-  backdrop-filter: blur(4px);
+  padding: 16px;
+  background: rgba(2, 6, 23, 0.6);
+  backdrop-filter: blur(var(--overlay-blur));
 }
 
 .modal-card {
   position: relative;
-  width: calc(var(--modal-w) + 20px);
+  width: var(--modal-w, 380px);
+  max-width: calc(100vw - 32px);
   padding: 32px 24px 28px;
   background: var(--surface-strong);
-  border-radius: 24px;
-  box-shadow: var(--shadow-soft);
-  max-height: 90vh;
-  overflow: hidden;
-  transition: width 0.35s ease;
+  color: var(--text);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  transition: width 0.35s var(--motion-easing);
 }
 
 .close-btn {
@@ -215,7 +334,7 @@ async function handleSubmit() {
   border: none;
   border-radius: 50%;
   background: transparent;
-  color: var(--muted);
+  color: var(--text-muted);
   cursor: pointer;
   transition:
     background 0.15s,
@@ -223,7 +342,7 @@ async function handleSubmit() {
 }
 
 .close-btn:hover {
-  background: var(--accent-soft);
+  background: var(--surface-hover);
   color: var(--text);
 }
 
@@ -254,22 +373,19 @@ async function handleSubmit() {
   gap: 12px;
 }
 
-.field-row div.field:first-child {
-  width: fit-content - 20px;
-}
-
 .field label {
   font-size: 13px;
   font-weight: 600;
-  color: var(--muted);
+  color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
 
 .field input {
+  width: 100%;
   padding: 12px 16px;
   border: 1.5px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-sm);
   font-family: Inter, system-ui, sans-serif;
   font-size: 15px;
   color: var(--text);
@@ -281,13 +397,38 @@ async function handleSubmit() {
 }
 
 .field input:focus {
-  border-color: var(--primary-color);
-  box-shadow: 0 0 0 3px rgba(79, 117, 199, 0.12);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
   background: var(--surface-strong);
 }
 
+.field input:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+}
+
 .field input::placeholder {
-  color: var(--muted);
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+.strength-hint {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.strength-weak {
+  color: var(--danger);
+}
+
+.strength-medium {
+  color: var(--warning);
+}
+
+.strength-strong {
+  color: var(--success);
 }
 
 .msg {
@@ -298,39 +439,29 @@ async function handleSubmit() {
 }
 
 .msg-error {
-  color: #d32f2f;
+  color: var(--danger);
 }
 
 .msg-success {
-  color: #2e7d32;
+  color: var(--success);
 }
 
 .submit-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  width: 100%;
   padding: 12px 24px;
-  border: none;
-  border-radius: 999px;
-  background-color: var(--primary-color);
-  color: #ffffff;
+  border-radius: var(--radius-pill);
   font-family: Inter, system-ui, sans-serif;
   font-size: 15px;
   font-weight: 700;
-  cursor: pointer;
-  box-shadow: 0 8px 24px rgba(79, 117, 199, 0.18);
-  transition:
-    background-color 0.15s,
-    box-shadow 0.15s;
+  box-shadow: var(--shadow-soft);
 }
 
 .submit-btn:hover:not(:disabled) {
-  box-shadow: 0 14px 36px rgba(79, 117, 199, 0.22);
-  background-color: var(--primary-color-hover);
+  box-shadow: var(--shadow);
 }
 
 .submit-btn:active:not(:disabled) {
-  box-shadow: 0 4px 12px rgba(79, 117, 199, 0.18);
+  box-shadow: var(--shadow-soft);
 }
 
 .submit-btn:disabled {
@@ -342,13 +473,13 @@ async function handleSubmit() {
   margin: 20px 0 0;
   font-size: 14px;
   text-align: center;
-  color: var(--muted);
+  color: var(--text-muted);
 }
 
 .toggle-link {
   background: none;
   border: none;
-  color: var(--primary-color);
+  color: var(--accent-strong);
   font-weight: 600;
   cursor: pointer;
   font-size: 14px;
@@ -357,10 +488,11 @@ async function handleSubmit() {
 }
 
 .toggle-link:hover {
-  color: var(--primary-color-hover);
+  color: var(--accent);
 }
 
-input#password::placeholder {
-  color: gray;
+input#password::placeholder,
+input#confirm-password::placeholder {
+  color: var(--text-muted);
 }
 </style>

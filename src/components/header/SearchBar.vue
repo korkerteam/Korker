@@ -1,7 +1,8 @@
 <script setup>
-import { ref, watch, onBeforeUnmount } from 'vue'
+import { ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { supabase } from '@/lib/supabase.js'
+import AppIcon from '@/components/AppIcon.vue'
 
 const router = useRouter()
 
@@ -10,16 +11,21 @@ const isOpen = ref(false)
 const isSearchOpen = ref(false)
 const results = ref([])
 const loading = ref(false)
+const errorMessage = ref('')
+const activeIndex = ref(-1)
 const desktopSearchInput = ref(null)
 const mobileSearchInput = ref(null)
-const isDesktop = ref(window.innerWidth > 768)
+const isDesktop = ref(true)
+const formRef = ref(null)
 let searchTimeout = null
+let abortController = null
+let requestId = 0
 
-const handleResize = () => {
+const MIN_QUERY = 2
+
+function updateViewport() {
   isDesktop.value = window.innerWidth > 768
 }
-
-window.addEventListener('resize', handleResize)
 
 function getDisplayName(record) {
   return (
@@ -29,54 +35,84 @@ function getDisplayName(record) {
   )
 }
 
+function sanitizePattern(value) {
+  // PostgREST treats commas, parentheses and percent/underscore as syntax.
+  return value
+    .replace(/[,%_()"'\\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 async function fetchUsers() {
-  const value = query.value.trim()
-  if (!value) {
+  const raw = query.value.trim()
+  const value = sanitizePattern(raw)
+
+  if (value.length < MIN_QUERY) {
     results.value = []
     isOpen.value = false
     return
   }
 
+  abortController?.abort()
+  abortController = new AbortController()
+  const currentRequest = ++requestId
+
   loading.value = true
+  errorMessage.value = ''
+  isOpen.value = true
+
   const { data, error } = await supabase
     .from('users')
     .select('auth_id, nickname, name, surname, profile_picture')
-    .or(`nickname.ilike.%${value}%,name.ilike.%${value}%`)
-    .limit(5)
+    .or(`nickname.ilike.%${value}%,name.ilike.%${value}%,surname.ilike.%${value}%`)
+    .limit(6)
+    .abortSignal(abortController.signal)
+
+  if (currentRequest !== requestId) return
 
   loading.value = false
 
   if (error) {
+    if (error.name === 'AbortError') return
     results.value = []
+    errorMessage.value = 'Nie udało się wyszukać. Spróbuj ponownie.'
     return
   }
 
   results.value = data || []
+  activeIndex.value = -1
   isOpen.value = true
 }
 
 function openResults() {
-  isOpen.value = query.value.trim().length > 0
+  if (query.value.trim().length >= MIN_QUERY) {
+    isOpen.value = true
+  }
 }
 
-function closeResults() {
-  window.setTimeout(() => {
+function handleFocusOut(event) {
+  if (!formRef.value?.contains(event.relatedTarget)) {
     isOpen.value = false
-  }, 120)
+    activeIndex.value = -1
+  }
 }
 
 function clearQuery() {
   query.value = ''
   results.value = []
+  errorMessage.value = ''
   isOpen.value = false
+  activeIndex.value = -1
+  desktopSearchInput.value?.focus()
+  mobileSearchInput.value?.focus()
 }
 
 function toggleSearch() {
   isSearchOpen.value = !isSearchOpen.value
   if (isSearchOpen.value) {
-    window.setTimeout(() => {
-      mobileSearchInput.value?.focus()
-    }, 0)
+    nextTick(() => mobileSearchInput.value?.focus())
+  } else {
+    clearQuery()
   }
 }
 
@@ -84,14 +120,24 @@ function closeSearch() {
   isSearchOpen.value = false
   results.value = []
   isOpen.value = false
+  activeIndex.value = -1
 }
 
 function goToResult(user) {
   const identifier = user.nickname || user.auth_id
-  router.push('/user/' + identifier)
+  if (!identifier) return
+  router.push(`/user/${encodeURIComponent(identifier)}`)
+  isOpen.value = false
+  activeIndex.value = -1
+  if (!isDesktop.value) closeSearch()
 }
 
 function onSubmit() {
+  if (activeIndex.value >= 0 && results.value[activeIndex.value]) {
+    goToResult(results.value[activeIndex.value])
+    return
+  }
+
   const value = query.value.trim()
   if (!value) return
 
@@ -100,102 +146,123 @@ function onSubmit() {
     return
   }
 
-  const identifier = value
-  router.push('/user/' + identifier)
+  router.push(`/user/${encodeURIComponent(value)}`)
   closeSearch()
 }
 
+function moveActive(delta) {
+  if (!results.value.length) return
+  isOpen.value = true
+  const next = activeIndex.value + delta
+  if (next < 0) activeIndex.value = results.value.length - 1
+  else if (next >= results.value.length) activeIndex.value = 0
+  else activeIndex.value = next
+}
+
+function onInputKeydown(event) {
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    moveActive(1)
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    moveActive(-1)
+  } else if (event.key === 'Escape') {
+    isOpen.value = false
+    activeIndex.value = -1
+  }
+}
+
 watch(query, (value) => {
-  if (!value.trim()) {
+  clearTimeout(searchTimeout)
+  if (sanitizePattern(value).length < MIN_QUERY) {
     results.value = []
     isOpen.value = false
+    activeIndex.value = -1
     return
   }
 
-  clearTimeout(searchTimeout)
-  searchTimeout = window.setTimeout(() => {
-    fetchUsers()
-  }, 250)
+  searchTimeout = window.setTimeout(fetchUsers, 250)
+})
+
+onMounted(() => {
+  updateViewport()
+  window.addEventListener('resize', updateViewport)
 })
 
 onBeforeUnmount(() => {
   clearTimeout(searchTimeout)
-  window.removeEventListener('resize', handleResize)
+  abortController?.abort()
+  window.removeEventListener('resize', updateViewport)
 })
 </script>
 
 <template>
-  <form class="searchbar" role="search" @submit.prevent="onSubmit">
+  <form
+    ref="formRef"
+    class="searchbar"
+    role="search"
+    @submit.prevent="onSubmit"
+    @focusout="handleFocusOut"
+  >
     <template v-if="isDesktop">
-      <label class="search-input" aria-label="Szukaj użytkowników">
-        <svg
-          class="icon"
-          viewBox="0 0 24 24"
-          width="14"
-          height="14"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <path
-            d="M11 19a8 8 0 1 1 5.293-14.293A8 8 0 0 1 11 19z"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <path
-            d="M21 21l-4.35-4.35"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
+      <label class="search-input">
+        <AppIcon name="search" :size="18" class="search-icon" />
+        <span class="visually-hidden">Szukaj użytkowników</span>
         <input
           ref="desktopSearchInput"
           v-model="query"
           type="search"
           name="q"
           placeholder="Szukaj"
-          aria-label="Szukaj"
+          role="combobox"
+          aria-label="Szukaj użytkowników"
+          aria-autocomplete="list"
+          :aria-expanded="isOpen"
+          aria-controls="desktop-search-results"
           maxlength="100"
           @input="openResults"
           @focus="openResults"
-          @blur="closeResults"
+          @keydown="onInputKeydown"
         />
-        <button v-if="query" class="clear-btn" type="button" @mousedown.prevent="clearQuery">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none">
-            <path
-              d="M18 6L6 18M6 6l12 12"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-            />
-          </svg>
+        <button
+          v-if="query"
+          class="clear-btn"
+          type="button"
+          aria-label="Wyczyść wyszukiwanie"
+          @mousedown.prevent="clearQuery"
+        >
+          <AppIcon name="close" :size="16" />
         </button>
       </label>
 
-      <div
-        v-if="isOpen && (query.trim() || loading)"
-        class="search-popup desktop-search"
-        @click.stop
-      >
-        <div class="results-list" role="listbox">
-          <div v-if="loading" class="result-loading">Szukanie...</div>
+      <div v-if="isOpen" class="search-popup desktop-search">
+        <div
+          id="desktop-search-results"
+          class="results-list"
+          role="listbox"
+          aria-label="Wyniki wyszukiwania"
+        >
+          <div v-if="loading" class="result-loading" role="status">Szukanie…</div>
+          <div v-else-if="errorMessage" class="result-empty" role="alert">{{ errorMessage }}</div>
           <div v-else-if="results.length === 0" class="result-empty">Brak wyników</div>
           <template v-else>
             <button
-              v-for="user in results"
+              v-for="(user, index) in results"
+              :id="`desktop-result-${index}`"
               :key="user.auth_id"
               class="result-item"
+              :class="{ active: activeIndex === index }"
               type="button"
+              role="option"
+              :aria-selected="activeIndex === index"
+              @mouseenter="activeIndex = index"
               @mousedown.prevent="goToResult(user)"
             >
               <div class="result-avatar">
                 <img
                   v-if="user.profile_picture"
                   :src="user.profile_picture"
-                  :alt="getDisplayName(user)"
+                  alt=""
                   class="result-avatar-img"
                 />
                 <span v-else class="result-avatar-letter">{{
@@ -203,14 +270,13 @@ onBeforeUnmount(() => {
                 }}</span>
               </div>
               <div class="result-text">
-                <span class="result-title">{{
-                  user.nickname || [user.name, user.surname].filter(Boolean).join(' ')
-                }}</span>
+                <span class="result-title">{{ getDisplayName(user) }}</span>
                 <span
                   v-if="user.nickname && (user.name || user.surname)"
                   class="result-description"
-                  >{{ [user.name, user.surname].filter(Boolean).join(' ') }}</span
                 >
+                  {{ [user.name, user.surname].filter(Boolean).join(' ') }}
+                </span>
               </div>
             </button>
           </template>
@@ -223,98 +289,69 @@ onBeforeUnmount(() => {
       class="search-trigger"
       type="button"
       aria-label="Szukaj użytkowników"
+      :aria-expanded="isSearchOpen"
       @click="toggleSearch"
     >
-      <svg
-        class="icon"
-        viewBox="0 0 24 24"
-        width="14"
-        height="14"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-      >
-        <path
-          d="M11 19a8 8 0 1 1 5.293-14.293A8 8 0 0 1 11 19z"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-        <path
-          d="M21 21l-4.35-4.35"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
+      <AppIcon :name="isSearchOpen ? 'close' : 'search'" :size="20" />
     </button>
 
     <div v-if="!isDesktop && isSearchOpen" class="search-popup" @click.stop>
-      <label class="search-input" aria-label="Szukaj użytkowników">
-        <svg
-          class="icon"
-          viewBox="0 0 24 24"
-          width="16"
-          height="16"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <path
-            d="M11 19a8 8 0 1 1 5.293-14.293A8 8 0 0 1 11 19z"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <path
-            d="M21 21l-4.35-4.35"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
+      <label class="search-input">
+        <AppIcon name="search" :size="18" class="search-icon" />
+        <span class="visually-hidden">Szukaj użytkowników</span>
         <input
           ref="mobileSearchInput"
           v-model="query"
           type="search"
           name="q"
           placeholder="Szukaj"
-          aria-label="Szukaj"
+          role="combobox"
+          aria-label="Szukaj użytkowników"
+          aria-autocomplete="list"
+          :aria-expanded="isOpen"
+          aria-controls="mobile-search-results"
           maxlength="100"
           @input="openResults"
           @focus="openResults"
-          @blur="closeResults"
+          @keydown="onInputKeydown"
         />
-        <button v-if="query" class="clear-btn" type="button" @mousedown.prevent="clearQuery">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none">
-            <path
-              d="M18 6L6 18M6 6l12 12"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-            />
-          </svg>
+        <button
+          v-if="query"
+          class="clear-btn"
+          type="button"
+          aria-label="Wyczyść wyszukiwanie"
+          @mousedown.prevent="clearQuery"
+        >
+          <AppIcon name="close" :size="16" />
         </button>
       </label>
 
-      <div v-if="isOpen && (query.trim() || loading)" class="results-list" role="listbox">
-        <div v-if="loading" class="result-loading">Szukanie...</div>
+      <div
+        id="mobile-search-results"
+        class="results-list"
+        role="listbox"
+        aria-label="Wyniki wyszukiwania"
+      >
+        <div v-if="loading" class="result-loading" role="status">Szukanie…</div>
+        <div v-else-if="errorMessage" class="result-empty" role="alert">{{ errorMessage }}</div>
         <div v-else-if="results.length === 0" class="result-empty">Brak wyników</div>
         <template v-else>
           <button
-            v-for="user in results"
+            v-for="(user, index) in results"
+            :id="`mobile-result-${index}`"
             :key="user.auth_id"
             class="result-item"
+            :class="{ active: activeIndex === index }"
             type="button"
+            role="option"
+            :aria-selected="activeIndex === index"
             @mousedown.prevent="goToResult(user)"
           >
             <div class="result-avatar">
               <img
                 v-if="user.profile_picture"
                 :src="user.profile_picture"
-                :alt="getDisplayName(user)"
+                alt=""
                 class="result-avatar-img"
               />
               <span v-else class="result-avatar-letter">{{
@@ -322,10 +359,10 @@ onBeforeUnmount(() => {
               }}</span>
             </div>
             <div class="result-text">
-              <span class="result-title">
-                {{ [user.name, user.surname].filter(Boolean).join(' ') || user.nickname }}
+              <span class="result-title">{{ getDisplayName(user) }}</span>
+              <span v-if="user.nickname && (user.name || user.surname)" class="result-description">
+                {{ [user.name, user.surname].filter(Boolean).join(' ') }}
               </span>
-              <span v-if="user.nickname" class="result-description"> {{ user.nickname }} </span>
             </div>
           </button>
         </template>
@@ -344,13 +381,13 @@ onBeforeUnmount(() => {
   max-width: 100%;
   margin: 0;
   padding: 0;
-  z-index: 70;
+  z-index: var(--z-search-popup);
 }
 
 @media (min-width: 769px) {
   .searchbar {
-    flex: 0 1 240px;
-    min-width: 180px;
+    flex: 0 1 250px;
+    min-width: 190px;
   }
 }
 
@@ -358,14 +395,18 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  border: none;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--border);
   border-radius: 50%;
-  background: linear-gradient(135deg, var(--primary-color), var(--primary-color-hover));
-  color: #fff;
-  box-shadow: 0 8px 18px rgba(79, 117, 199, 0.18);
+  background: var(--surface-strong);
+  color: var(--accent-strong);
+  box-shadow: var(--shadow-soft);
   cursor: pointer;
+}
+
+.search-trigger:hover {
+  border-color: var(--accent);
 }
 
 .search-popup {
@@ -373,31 +414,29 @@ onBeforeUnmount(() => {
   top: calc(100% + 8px);
   left: 50%;
   transform: translateX(-50%);
-  width: min(320px, 86vw);
+  width: min(340px, calc(100vw - 24px));
   padding: 8px;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.98);
-  border: 1px solid rgba(79, 117, 199, 0.16);
-  box-shadow: 0 20px 60px rgba(15, 23, 42, 0.16);
+  border-radius: var(--radius-sm);
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
   display: flex;
   flex-direction: column;
   gap: 8px;
-  z-index: 9999;
+  z-index: var(--z-search-popup);
 }
 
 .search-popup.desktop-search {
-  position: absolute;
   top: calc(100% + 8px);
   left: 0;
   transform: none;
   width: 100%;
   min-width: 250px;
-  max-width: 320px;
+  max-width: 340px;
   padding: 0;
   border: none;
   background: transparent;
   box-shadow: none;
-  z-index: 9999;
 }
 
 .search-input {
@@ -405,20 +444,24 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 10px;
-  height: 45px;
+  padding: 0 12px;
+  height: 44px;
   background: var(--surface-strong);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   width: 100%;
   box-sizing: border-box;
   box-shadow: var(--shadow-soft);
   cursor: text;
 }
 
-.search-input .icon {
+.search-input:focus-within {
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+
+.search-icon {
   color: var(--accent-strong);
-  flex-shrink: 0;
 }
 
 .search-input input {
@@ -431,6 +474,12 @@ onBeforeUnmount(() => {
   background: transparent;
   color: var(--text);
   position: relative;
+  min-width: 0;
+}
+
+.search-input input:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 .search-input input::-webkit-search-cancel-button,
@@ -447,78 +496,72 @@ onBeforeUnmount(() => {
   height: 0;
 }
 
-.search-input input[type='search']::-moz-search-clear-button {
-  display: none;
-}
-
 .clear-btn {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   border: none;
   border-radius: 50%;
   background: transparent;
-  color: var(--muted);
+  color: var(--text-muted);
   cursor: pointer;
   flex-shrink: 0;
-  transition:
-    background 0.15s,
-    color 0.15s;
 }
 
 .clear-btn:hover {
-  background: rgba(138, 180, 255, 0.16);
+  background: var(--surface-hover);
   color: var(--text);
 }
 
 .results-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 280px;
+  gap: 4px;
+  max-height: 300px;
   overflow-y: auto;
   padding: 6px;
-  border-radius: 14px;
-  background: rgba(255, 255, 255, 0.98);
-  border: 1px solid rgba(79, 117, 199, 0.16);
-  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.12);
+  border-radius: var(--radius-sm);
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-soft);
 }
 
 .result-loading,
+.result-empty,
 .result-item {
   display: flex;
   align-items: center;
   gap: 10px;
   width: 100%;
   border: none;
-  border-radius: 12px;
+  border-radius: var(--radius-xs);
   padding: 8px 12px;
   text-align: left;
   background: transparent;
-  color: #0f172a;
+  color: var(--text);
 }
 
-.result-loading {
-  color: #64748b;
+.result-loading,
+.result-empty {
+  color: var(--text-muted);
   font-size: 0.9rem;
   justify-content: center;
 }
 
 .result-empty {
-  color: #64748b;
-  font-size: 0.9rem;
-  text-align: center;
   padding: 16px 12px;
+  text-align: center;
 }
 
 .result-item {
   cursor: pointer;
 }
 
-.result-item:hover {
-  background: #f1f5f9;
+.result-item:hover,
+.result-item.active {
+  background: var(--surface-hover);
 }
 
 .result-avatar {
@@ -531,7 +574,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
+  color: var(--accent-contrast);
   font-weight: 700;
   font-size: 15px;
 }
@@ -559,7 +602,7 @@ onBeforeUnmount(() => {
 
 .result-title {
   font-size: 0.95rem;
-  font-weight: 700;
+  font-weight: 600;
   text-overflow: ellipsis;
   overflow: hidden;
   white-space: nowrap;
@@ -567,7 +610,7 @@ onBeforeUnmount(() => {
 
 .result-description {
   font-size: 0.8rem;
-  color: #64748b;
+  color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -577,7 +620,7 @@ onBeforeUnmount(() => {
   .searchbar {
     width: auto;
     min-width: auto;
-    margin: 0 2px 0 0;
+    margin: 0;
   }
 
   .search-trigger {
@@ -586,14 +629,10 @@ onBeforeUnmount(() => {
   }
 
   .search-popup {
-    width: min(300px, calc(100vw - 24px));
-    left: 50%;
-    transform: translateX(-50%);
+    width: min(320px, calc(100vw - 20px));
+    left: auto;
+    right: -46px;
+    transform: none;
   }
-}
-
-form.searchbar {
-  background: transparent !important;
-  box-shadow: none !important;
 }
 </style>

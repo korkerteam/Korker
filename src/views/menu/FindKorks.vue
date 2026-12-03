@@ -7,6 +7,8 @@ import { getBlockedIds, getBlockingMeIds } from '@/services/blockService.js'
 import { getAverageRating } from '@/services/ratingService.js'
 import { useCityCache } from '@/composables/useCityCache.js'
 import CityMap from '@/components/CityMap.vue'
+import LoadingBox from '@/components/LoadingBox.vue'
+import AppIcon from '@/components/AppIcon.vue'
 
 const props = defineProps({
   filters: {
@@ -28,6 +30,7 @@ const router = useRouter()
 const { isAuthenticated, openAuthModal } = useAuth()
 const tutors = ref([])
 const loading = ref(true)
+const loadError = ref('')
 const decisions = ref({})
 const currentIndex = ref(0)
 const blockedIds = ref(new Set())
@@ -55,6 +58,7 @@ function onCitySelect(city) {
   emitFilterState()
 }
 const swipeStartX = ref(null)
+const swipeStartY = ref(null)
 const swipeOffsetX = ref(0)
 const swipeRotation = ref(0)
 const cardRef = ref(null)
@@ -136,6 +140,12 @@ function getTutorKey(tutor) {
   return null
 }
 
+function getDecisionKey(tutor) {
+  const baseKey = getTutorKey(tutor)
+  if (!baseKey) return null
+  return `${baseKey}::${tutor.offerIdx ?? 0}`
+}
+
 async function loadTutors() {
   if (!isAuthenticated.value) {
     loading.value = false
@@ -143,33 +153,39 @@ async function loadTutors() {
   }
 
   loading.value = true
-  const [blocked, blocking] = await Promise.all([getBlockedIds(), getBlockingMeIds()])
-  blockedIds.value = new Set([...blocked, ...blocking])
+  loadError.value = ''
+  try {
+    const [blocked, blocking] = await Promise.all([getBlockedIds(), getBlockingMeIds()])
+    blockedIds.value = new Set([...blocked, ...blocking])
 
-  const { data: rows, error } = await supabase
-    .from('users')
-    .select('id, auth_id, name, surname, profile_picture, tutor_post')
-    .eq('account_type', 'tutor')
-    .not('tutor_post', 'is', null)
+    const { data: rows, error } = await supabase
+      .from('users')
+      .select('id, auth_id, nickname, name, surname, profile_picture, tutor_post')
+      .eq('account_type', 'tutor')
+      .not('tutor_post', 'is', null)
+      .limit(400)
 
-  if (!error && rows) {
-    tutors.value = rows
-      .filter((r) => r.tutor_post && !blockedIds.value.has(r.auth_id))
-      .flatMap((r) => {
-        const raw = r.tutor_post || {}
+    if (error) throw error
+
+    tutors.value = (rows || [])
+      .filter((row) => row.tutor_post && !blockedIds.value.has(row.auth_id))
+      .flatMap((row) => {
+        const raw = row.tutor_post || {}
         const offers = Array.isArray(raw) ? raw : [raw]
-        const renderedName = [r.name, r.surname].filter(Boolean).join(' ') || 'Korepetytor'
-        return offers.map((tp, oi) => ({
-          id: r.id,
-          auth_id: r.auth_id,
-          offerIdx: oi,
+        const renderedName =
+          [row.name, row.surname].filter(Boolean).join(' ') || row.nickname || 'Korepetytor'
+        return offers.map((tp, offerIndex) => ({
+          id: row.id,
+          auth_id: row.auth_id,
+          nickname: row.nickname || null,
+          offerIdx: offerIndex,
           name: renderedName,
           subject: tp.subject || '',
           level: tp.level || '',
           tags: getTutorTags(tp),
-          image: tp.photo || r.profile_picture || null,
+          image: tp.photo || row.profile_picture || null,
           bio: tp.description || '',
-          price: tp.price || 50,
+          price: typeof tp.price === 'number' && tp.price > 0 ? tp.price : null,
           city: tp.city || '',
           lessonPlace: tp.lessonPlace || tp.lesson_place || '',
           teachingFormats: Array.isArray(tp.teachingFormats)
@@ -180,9 +196,13 @@ async function loadTutors() {
           weeklyAvailability: tp.weeklyAvailability || {},
         }))
       })
+  } catch (error) {
+    console.error('Failed to load tutors:', error)
+    loadError.value = 'Nie udało się wczytać korepetytorów.'
+    tutors.value = []
+  } finally {
+    loading.value = false
   }
-
-  loading.value = false
 }
 
 onMounted(() => {
@@ -270,7 +290,7 @@ const filteredTutorsByFilter = computed(() => tutors.value.filter(matchesTutorFi
 
 const filteredTutors = computed(() => {
   return filteredTutorsByFilter.value.filter((tutor) => {
-    const tutorKey = getTutorKey(tutor)
+    const tutorKey = getDecisionKey(tutor)
     if (!props.isTutorAccount && tutorKey && decisions.value[tutorKey]) {
       return false
     }
@@ -280,7 +300,7 @@ const filteredTutors = computed(() => {
 
 const skippedTutorsExist = computed(() => {
   return filteredTutorsByFilter.value.some((tutor) => {
-    const tutorKey = getTutorKey(tutor)
+    const tutorKey = getDecisionKey(tutor)
     return tutorKey && decisions.value[tutorKey] === 'bad'
   })
 })
@@ -347,9 +367,12 @@ watch(
   () => props.likedTeachers,
   (teachers = []) => {
     const nextDecisions = { ...decisions.value }
-    teachers.forEach((teacher) => {
-      const tutorKey = getTutorKey(teacher)
-      if (tutorKey) nextDecisions[tutorKey] = 'good'
+    const likedKeys = new Set(teachers.map((teacher) => getTutorKey(teacher)).filter(Boolean))
+    filteredTutorsByFilter.value.forEach((tutor) => {
+      if (likedKeys.has(getTutorKey(tutor))) {
+        const tutorKey = getDecisionKey(tutor)
+        if (tutorKey) nextDecisions[tutorKey] = 'good'
+      }
     })
     decisions.value = nextDecisions
 
@@ -368,6 +391,7 @@ watch(
 
 function resetSwipe() {
   swipeStartX.value = null
+  swipeStartY.value = null
   swipeOffsetX.value = 0
   swipeRotation.value = 0
   showSwipeOverlay.value = false
@@ -403,8 +427,8 @@ function startSwipe(event) {
     return
   }
 
-  event.preventDefault?.()
   swipeStartX.value = getSwipeClientX(event)
+  swipeStartY.value = getSwipeClientY(event)
   swipeOffsetX.value = 0
   swipeRotation.value = 0
   showSwipeOverlay.value = false
@@ -415,11 +439,26 @@ function startSwipe(event) {
   }
 }
 
+function getSwipeClientY(event) {
+  if (event?.touches?.length) return event.touches[0].clientY
+  if (event?.changedTouches?.length) return event.changedTouches[0].clientY
+  return event?.clientY ?? 0
+}
+
 function moveSwipe(event) {
   if (swipeStartX.value === null) return
 
   const currentX = getSwipeClientX(event)
+  const currentY = getSwipeClientY(event)
   const delta = currentX - swipeStartX.value
+  const verticalDelta = Math.abs(currentY - (swipeStartY.value ?? currentY))
+
+  // Let vertical gestures scroll the page; only capture horizontal swipes.
+  if (verticalDelta > Math.abs(delta) && verticalDelta > 8) {
+    resetSwipe()
+    return
+  }
+
   swipeOffsetX.value = Math.max(-140, Math.min(140, delta))
   swipeRotation.value = Math.max(-18, Math.min(18, delta / 8))
 
@@ -437,7 +476,7 @@ function moveSwipe(event) {
     swipeHintState.value = 'neutral'
   }
 
-  if (Math.abs(delta) > 3) event.preventDefault?.()
+  if (Math.abs(delta) > 10 && event.cancelable) event.preventDefault()
 }
 
 function endSwipe(event) {
@@ -476,7 +515,7 @@ function dislikeTutor() {
   const tutor = currentTutor.value
   if (!tutor) return
 
-  const tutorKey = getTutorKey(tutor)
+  const tutorKey = getDecisionKey(tutor)
   if (tutorKey) decisions.value[tutorKey] = 'bad'
   nextTutor()
 }
@@ -486,7 +525,7 @@ function addCurrentTutorToList() {
   if (!tutor) return
 
   const likedTutor = { ...tutor, id: String(tutor.id) }
-  const tutorKey = getTutorKey(likedTutor)
+  const tutorKey = getDecisionKey(likedTutor)
   if (tutorKey) decisions.value[tutorKey] = 'good'
 
   emit('like-teacher', likedTutor)
@@ -510,7 +549,11 @@ function nextTutor() {
   }
 
   const nextIndex = currentIndex.value + 1
-  currentIndex.value = nextIndex >= remaining ? 0 : nextIndex
+  if (nextIndex >= remaining) {
+    currentIndex.value = props.isTutorAccount ? remaining - 1 : 0
+    return
+  }
+  currentIndex.value = nextIndex
 }
 
 function toggleSelection(category, value) {
@@ -538,7 +581,7 @@ function toggleSelection(category, value) {
 function restoreSkippedTutors() {
   const nextDecisions = { ...decisions.value }
   filteredTutorsByFilter.value.forEach((tutor) => {
-    const tutorKey = getTutorKey(tutor)
+    const tutorKey = getDecisionKey(tutor)
     if (tutorKey && nextDecisions[tutorKey] === 'bad') {
       delete nextDecisions[tutorKey]
     }
@@ -555,9 +598,12 @@ function goToMyTeachers() {
 
 <template>
   <div class="find-korks-panel" :class="{ 'guest-state': !isAuthenticated }">
-    <div v-if="loading" class="loading-screen">
-      <div class="loading-spinner"></div>
-      <span class="loading-text">Ładowanie...</span>
+    <LoadingBox v-if="loading" label="Ładowanie korepetytorów" min-height="560px" />
+    <div v-else-if="loadError" class="empty-state-card inline-empty-state">
+      <AppIcon name="refresh" :size="44" />
+      <h3>Nie udało się wczytać danych</h3>
+      <p>{{ loadError }}</p>
+      <button class="btn btn-primary" type="button" @click="loadTutors">Spróbuj ponownie</button>
     </div>
     <div
       v-else
@@ -594,16 +640,18 @@ function goToMyTeachers() {
 
       <div class="tutor-section">
         <div v-if="!isAuthenticated" class="auth-required-card">
+          <AppIcon name="search" :size="44" />
           <h3>Aby szukać nauczycieli</h3>
           <p>
             Zarejestruj konto lub zaloguj się, żeby przeglądać korepetytorów i dodawać ich do swojej
             listy.
           </p>
           <div class="auth-actions">
-            <button class="btn-primary" type="button" @click="openAuthModal('login')">
+            <button class="btn btn-primary" type="button" @click="openAuthModal('login')">
+              <AppIcon name="login" :size="20" />
               Zaloguj się
             </button>
-            <button class="btn-secondary" type="button" @click="openAuthModal('signup')">
+            <button class="btn btn-secondary" type="button" @click="openAuthModal('signup')">
               Zarejestruj się
             </button>
           </div>
@@ -636,13 +684,13 @@ function goToMyTeachers() {
               v-if="showSwipeOverlay && swipeHintState === 'dislike' && !props.isTutorAccount"
               class="swipe-indicator dislike"
             >
-              <span>✕</span>
+              <AppIcon name="close" :size="36" />
             </div>
             <div
               v-else-if="showSwipeOverlay && swipeHintState === 'like' && !props.isTutorAccount"
               class="swipe-indicator like"
             >
-              <span>✓</span>
+              <AppIcon name="favorite" :size="36" />
             </div>
             <div v-if="currentTutor.image" class="swipe-image-wrapper">
               <img
@@ -667,21 +715,42 @@ function goToMyTeachers() {
                   <p v-if="currentTutor.city" class="tutor-meta">{{ currentTutor.city }}</p>
                 </div>
                 <div class="tutor-summary-card tutor-summary-price">
-                  <p class="tutor-price">{{ currentTutor.price }} zł/h</p>
+                  <p class="tutor-price">
+                    {{ currentTutor.price ? `${currentTutor.price} zł/h` : 'Brak ceny' }}
+                  </p>
                 </div>
                 <div v-if="currentTutorRating" class="rating-row">
-                  <div class="rating-stars">
-                    <span
+                  <div
+                    class="rating-stars"
+                    role="img"
+                    :aria-label="
+                      currentTutorRating.count
+                        ? `Ocena ${currentTutorRating.average.toFixed(1)} z 5, ${currentTutorRating.count} ocen`
+                        : 'Brak ocen'
+                    "
+                  >
+                    <AppIcon
                       v-for="i in 5"
                       :key="i"
+                      :name="
+                        getStarFill(currentTutorRating.average, i) === 'filled'
+                          ? 'star'
+                          : getStarFill(currentTutorRating.average, i) === 'half'
+                            ? 'star_half'
+                            : 'star'
+                      "
+                      :size="18"
+                      :fill="getStarFill(currentTutorRating.average, i) !== ''"
                       class="star"
                       :class="getStarFill(currentTutorRating.average, i)"
-                      >★</span
-                    >
+                    />
                   </div>
                   <span class="rating-value">
-                    {{ currentTutorRating.average ? currentTutorRating.average.toFixed(1) : '0' }} /
-                    5
+                    {{
+                      currentTutorRating.count
+                        ? `${currentTutorRating.average.toFixed(1)} / 5 (${currentTutorRating.count})`
+                        : 'Brak ocen'
+                    }}
                   </span>
                 </div>
               </div>
@@ -698,24 +767,29 @@ function goToMyTeachers() {
           class="empty-state-card inline-empty-state"
         >
           <template v-if="allDecided">
+            <AppIcon name="done_all" :size="44" />
             <h3>Dotarłeś do końca</h3>
             <p>Przejrzałeś już wszystkich dostępnych korepetytorów.</p>
             <button
               v-if="skippedTutorsExist"
-              class="btn-secondary clear-filters-btn"
+              class="btn btn-secondary clear-filters-btn"
               type="button"
               @click="restoreSkippedTutors"
             >
+              <AppIcon name="undo" :size="18" />
               Pokaż ponownie odrzuconych
             </button>
-            <button class="btn-primary clear-filters-btn" type="button" @click="goToMyTeachers">
+            <button class="btn btn-primary clear-filters-btn" type="button" @click="goToMyTeachers">
+              <AppIcon name="group" :size="18" />
               Przejdź do Moich nauczycieli
             </button>
           </template>
           <template v-else>
+            <AppIcon name="search_off" :size="44" />
             <h3>Brak nauczycieli</h3>
             <p>Nie ma wyników dla tych filtrów. Zmień kryteria albo wyczyść filtry.</p>
-            <button class="btn-secondary clear-filters-btn" type="button" @click="clearFilters">
+            <button class="btn btn-secondary clear-filters-btn" type="button" @click="clearFilters">
+              <AppIcon name="filter_alt_off" :size="18" />
               Wyczyść filtry
             </button>
           </template>
@@ -736,8 +810,7 @@ function goToMyTeachers() {
             aria-label="Nie pasuje"
             @click.stop.prevent="handleDecision(false)"
           >
-            <span aria-hidden="true">✕</span>
-            <span class="visually-hidden">Nie pasuje</span>
+            <AppIcon name="close" :size="24" />
           </button>
           <button
             id="like-button"
@@ -746,8 +819,7 @@ function goToMyTeachers() {
             aria-label="Lubię"
             @click.stop.prevent="handleDecision(true)"
           >
-            <span aria-hidden="true">✔</span>
-            <span class="visually-hidden">Lubię</span>
+            <AppIcon name="favorite" :size="24" />
           </button>
         </div>
       </div>
@@ -755,6 +827,24 @@ function goToMyTeachers() {
       <div v-if="isAuthenticated" class="tags-filter-section">
         <div class="tags-filter-header">
           <h4>Filtry</h4>
+          <span class="filter-count" aria-live="polite"
+            >{{ filteredTutorsByFilter.length }} ofert</span
+          >
+          <button
+            v-if="
+              selectedSubjects.length ||
+              selectedLevels.length ||
+              selectedTags.length ||
+              selectedLessonPlaces.length ||
+              selectedCity
+            "
+            class="filter-clear-btn"
+            type="button"
+            @click="clearFilters"
+          >
+            <AppIcon name="filter_alt_off" :size="16" />
+            Wyczyść
+          </button>
         </div>
 
         <div class="filter-group">
@@ -772,16 +862,10 @@ function goToMyTeachers() {
                 v-if="citySearchInput"
                 class="clear-city-btn"
                 type="button"
+                aria-label="Wyczyść miasto"
                 @click="citySearchInput = ''"
               >
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none">
-                  <path
-                    d="M18 6L6 18M6 6l12 12"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                  />
-                </svg>
+                <AppIcon name="close" :size="16" />
               </button>
             </label>
             <p
@@ -942,8 +1026,7 @@ function goToMyTeachers() {
 .tutors-content.empty-results-layout .tutor-section {
   grid-column: 1;
   justify-self: center;
-  padding: 0;
-  padding-top: 224px;
+  padding: 20px 0;
 }
 
 .tutors-content.empty-results-layout .tags-filter-section {
@@ -1135,7 +1218,7 @@ function goToMyTeachers() {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  touch-action: none;
+  touch-action: pan-y;
   user-select: none;
   background: transparent;
   width: 100%;
@@ -1144,11 +1227,13 @@ function goToMyTeachers() {
 .card-image {
   position: relative;
   display: block;
-  width: 360px;
-  height: 480px;
-  border-radius: 20px;
+  width: 100%;
+  max-width: 360px;
+  aspect-ratio: 3 / 4;
+  margin: 0 auto;
+  border-radius: var(--radius-md);
   overflow: hidden;
-  background: var(--surface-soft);
+  background: var(--surface-muted);
   box-shadow: var(--shadow-soft);
   transform: translateX(var(--swipe-offset, 0px)) rotate(var(--swipe-rotation, 0deg));
   transition:
@@ -1181,25 +1266,22 @@ function goToMyTeachers() {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 92px;
-  font-weight: 800;
   z-index: 2;
   opacity: 0;
   pointer-events: none;
-  color: rgba(255, 255, 255, 0.95);
+  color: #ffffff;
   background: rgba(15, 23, 42, 0.16);
 }
 
-.swipe-indicator span {
+.swipe-indicator .material-symbols-rounded {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 120px;
   height: 120px;
-  border-radius: 999px;
-  border: 3px solid rgba(255, 255, 255, 0.8);
-  background: rgba(255, 255, 255, 0.16);
-  backdrop-filter: blur(2px);
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.85);
+  background: rgba(15, 23, 42, 0.35);
 }
 
 .card-image.swiping-left .swipe-image-wrapper,
@@ -1239,16 +1321,15 @@ function goToMyTeachers() {
   display: flex;
   justify-content: flex-end;
   gap: 4px;
-  font-size: 1.1rem;
 }
 
 .rating-stars .star {
-  color: #cbd5e1;
+  color: var(--border);
 }
 
 .rating-stars .star.filled,
 .rating-stars .star.half {
-  color: #fbbf24;
+  color: var(--star);
 }
 
 .rating-row .rating-value {
@@ -1306,91 +1387,6 @@ function goToMyTeachers() {
   border: 1px solid var(--border);
 }
 
-.card-rating-pill {
-  position: absolute;
-  top: 16px;
-  right: 16px;
-  background: rgba(25, 45, 75, 0.88);
-  color: #fff;
-  border-radius: 999px;
-  padding: 8px 12px;
-  font-size: 14px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  z-index: 3;
-}
-
-.card-rating-pill .rating-stars {
-  display: flex;
-  gap: 2px;
-}
-
-.card-rating-pill .star {
-  font-size: 14px;
-}
-
-/* half/full star overlay for pill */
-.card-rating-pill .star {
-  position: relative;
-  color: rgba(255, 255, 255, 0.35);
-}
-.card-rating-pill .star::before {
-  content: '★';
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 0;
-  overflow: hidden;
-  color: #f59e0b;
-}
-.card-rating-pill .star.filled::before {
-  width: 100%;
-}
-.card-rating-pill .star.half::before {
-  width: 50%;
-}
-
-.tutor-rating {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  min-width: 0;
-}
-
-.tutor-rating .star {
-  position: relative;
-  color: #e5e7eb;
-}
-.tutor-rating .star::before {
-  content: '★';
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 0;
-  overflow: hidden;
-  color: #f59e0b;
-}
-.tutor-rating .star.filled::before {
-  width: 100%;
-}
-.tutor-rating .star.half::before {
-  width: 50%;
-}
-
-.tutor-rating .rating-value {
-  color: var(--text);
-  font-size: 13px;
-  white-space: nowrap;
-}
-
-.card-rating-pill .rating-value {
-  color: #fff;
-  font-size: 13px;
-}
-
 .actions {
   display: flex;
   justify-content: center;
@@ -1400,27 +1396,35 @@ function goToMyTeachers() {
 
 .btn-like,
 .btn-dislike {
-  width: 100px;
-  height: 100px;
-  border: none;
-  border-radius: 999px;
+  width: 64px;
+  height: 64px;
+  border: 1px solid transparent;
+  border-radius: 50%;
   padding: 0;
-  font-weight: 700;
-  font-size: 28px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  box-shadow: var(--shadow-soft);
+  transition:
+    transform var(--motion-fast) ease,
+    box-shadow var(--motion-fast) ease;
+}
+
+.btn-like:hover,
+.btn-dislike:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow);
 }
 
 .btn-like {
-  background: #22c55e;
-  color: white;
+  background: var(--success);
+  color: #ffffff;
 }
 
 .btn-dislike {
-  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
-  color: white;
+  background: var(--danger);
+  color: #ffffff;
 }
 
 .tags-filter-section {
@@ -1428,18 +1432,47 @@ function goToMyTeachers() {
   min-width: 0;
   padding: 20px 13px;
   overflow-y: auto;
-  border-radius: 24px;
+  border-radius: var(--radius);
   background: var(--surface-strong);
   border: 1px solid var(--border);
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+  box-shadow: var(--shadow-soft);
   max-height: 700px;
   height: 100%;
 }
 
 .tags-filter-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   margin-bottom: 16px;
   padding-bottom: 12px;
-  border-bottom: 2px solid rgba(79, 117, 199, 0.2);
+  border-bottom: 2px solid var(--border-soft);
+}
+
+.filter-count {
+  margin-left: auto;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.filter-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--accent-strong);
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.filter-clear-btn:hover {
+  background: var(--surface-hover);
 }
 
 .tags-filter-header h4 {
@@ -1741,16 +1774,5 @@ function goToMyTeachers() {
 .tt-section .tt-c.on {
   background: var(--accent-strong);
   border-color: var(--accent-strong);
-}
-
-:root[data-theme='dark'] .tt-section .tt-grid-wrap,
-:root[data-theme='dark'] .tt-section .tt-grid,
-:root[data-theme='dark'] .tt-section .tt-day-h,
-:root[data-theme='dark'] .tt-section .tt-time-l,
-:root[data-theme='dark'] .tt-section .tt-c {
-  transition:
-    background-color var(--theme-transition-duration) var(--theme-transition-easing),
-    color var(--theme-transition-duration) var(--theme-transition-easing),
-    border-color var(--theme-transition-duration) var(--theme-transition-easing);
 }
 </style>
